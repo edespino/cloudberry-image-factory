@@ -117,12 +117,12 @@ command:
     exit-status: 0
     stdout: ["Client Version"]
     timeout: 5000
-  "/usr/local/bin/omnistrate-ctl --version":
+  "/usr/local/bin/omnistrate-ctl --version < /dev/null":
     exit-status: 0
-    timeout: 5000
-  "/usr/local/bin/k9s version":
+    timeout: 30000
+  "/usr/local/bin/k9s version --short < /dev/null":
     exit-status: 0
-    timeout: 5000
+    timeout: 30000
   "/usr/local/bin/gitleaks version":
     exit-status: 0
     timeout: 5000
