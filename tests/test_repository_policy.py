@@ -312,6 +312,8 @@ class RepositoryPolicyTests(unittest.TestCase):
                 continue
             content = template.read_text()
             for script in ai_scripts:
+                if family == "partner-workstation" and script == "system_add_claude.sh":
+                    continue
                 with self.subTest(template=str(template), script=script):
                     self.assertNotIn(script, content)
 

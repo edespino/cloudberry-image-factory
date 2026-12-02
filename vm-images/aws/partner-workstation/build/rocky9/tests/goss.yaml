@@ -1,0 +1,154 @@
+---
+# Partner workstation. No database users, no compile toolchain.
+
+gossfile:
+  ../../common/tests/common-motd.yaml: {}
+
+package:
+  git: {installed: true}
+  vim: {installed: true}
+  tmux: {installed: true}
+  wget: {installed: true}
+  curl: {installed: true}
+  unzip: {installed: true}
+  less: {installed: true}
+  bind-utils: {installed: true}
+  lsof: {installed: true}
+  rsync: {installed: true}
+  tree: {installed: true}
+  jq: {installed: true}
+  the_silver_searcher: {installed: true}
+  bat: {installed: true}
+  docker-ce: {installed: true}
+  docker-ce-cli: {installed: true}
+  containerd.io: {installed: true}
+
+service:
+  amazon-ssm-agent:
+    enabled: true
+    running: true
+  sshd:
+    enabled: true
+    running: true
+  docker:
+    enabled: true
+
+user:
+  rocky:
+    exists: true
+    home: /home/rocky
+    shell: /bin/bash
+
+port:
+  tcp:22:
+    listening: true
+    ip: ["0.0.0.0"]
+
+file:
+  /usr/local/bin/aws:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/yq:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/bin/gh:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/bin/glow:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/helm:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/kubectl:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/omnistrate-ctl:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/omctl:
+    exists: true
+    filetype: symlink
+  /usr/local/bin/k9s:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/gitleaks:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/starship:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /home/rocky/.local/bin/claude:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /home/rocky/.ssh/id_ed25519:
+    exists: false
+  /etc/docker/daemon.json:
+    exists: true
+    mode: "0644"
+    filetype: file
+
+command:
+  "/usr/local/bin/aws --version":
+    exit-status: 0
+    timeout: 10000
+  "/usr/local/bin/yq --version":
+    exit-status: 0
+    stdout: ["yq"]
+    timeout: 5000
+  "/usr/bin/gh --version":
+    exit-status: 0
+    stdout: ["gh version"]
+    timeout: 5000
+  "/usr/bin/glow --version":
+    exit-status: 0
+    stdout: ["glow"]
+    timeout: 5000
+  "/usr/local/bin/kubectl version --client":
+    exit-status: 0
+    stdout: ["Client Version"]
+    timeout: 5000
+  "/usr/local/bin/omnistrate-ctl --version":
+    exit-status: 0
+    timeout: 5000
+  "/usr/local/bin/k9s version":
+    exit-status: 0
+    timeout: 5000
+  "/usr/local/bin/gitleaks version":
+    exit-status: 0
+    timeout: 5000
+  "git config --system --get init.templatedir":
+    exit-status: 0
+    stdout: ["/etc/git-template"]
+    timeout: 5000
+  "/usr/bin/jq --version":
+    exit-status: 0
+    stdout: ["jq"]
+    timeout: 5000
+  "/usr/bin/ag --version":
+    exit-status: 0
+    timeout: 5000
+  "/usr/bin/bat --version":
+    exit-status: 0
+    timeout: 5000
+  "docker --version":
+    exit-status: 0
+    stdout: ["Docker version"]
+    timeout: 5000
+  "/usr/local/bin/starship --version":
+    exit-status: 0
+    timeout: 5000
+  "sudo -n -u rocky env HOME=/home/rocky PATH=/home/rocky/.local/bin:/usr/local/bin:/usr/bin:/bin /home/rocky/.local/bin/claude --version < /dev/null":
+    exit-status: 0
+    timeout: 15000

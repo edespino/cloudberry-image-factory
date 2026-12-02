@@ -114,6 +114,7 @@ cloudberry-image-factory/
 | **synxdb-cloud** | rocky9 | RPM (dnf) | SynxDB Cloud operations image |
 | **synxdb-cloud** | rocky10 | RPM (dnf) | SynxDB Cloud developer workstation image |
 | **synxdb-cloud** | ubuntu24 | APT | SynxDB Cloud developer workstation image |
+| **partner-workstation** | rocky9 | RPM (dnf) | Partner workstation: Omnistrate, kubectl, k9s, Claude Code. No compile toolchain |
 | **agentic** | ubuntu26 | APT | Standalone AI-tooling image (Ubuntu 26.04) |
 | **agentic** | ubuntu26-arm64 | APT | Same image on arm64/Graviton (no dysk — x86-only binary) |
 | **agentic** | ubuntu26-gpu | APT | x86_64 NVIDIA L4 inference image chained from the `ubuntu26` `-PASSED` AMI; `g6.xlarge` builder; NVIDIA 580 server driver, nvtop, Ollama (loopback only) |

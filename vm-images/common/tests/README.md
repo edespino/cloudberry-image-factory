@@ -184,6 +184,7 @@ To add a new test for gpadmin's Git configuration:
 - cloudberry: rocky9, rocky10
 - synxdb-cloud: al2023, rocky9, rocky10, ubuntu24
 - agentic: ubuntu26, ubuntu26-arm64, ubuntu26-gpu
+- partner-workstation: rocky9
 
 Not every target includes every common test file — e.g. the `synxdb-cloud`
 and `agentic` operations/workstation targets intentionally omit
