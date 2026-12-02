@@ -6,7 +6,7 @@ gossfile:
 
 package:
   git: {installed: true}
-  vim: {installed: true}
+  vim-enhanced: {installed: true}
   tmux: {installed: true}
   wget: {installed: true}
   curl: {installed: true}
@@ -47,8 +47,7 @@ port:
 file:
   /usr/local/bin/aws:
     exists: true
-    mode: "0755"
-    filetype: file
+    filetype: symlink
   /usr/local/bin/yq:
     exists: true
     mode: "0755"
@@ -90,8 +89,7 @@ file:
     filetype: file
   /home/rocky/.local/bin/claude:
     exists: true
-    mode: "0755"
-    filetype: file
+    filetype: symlink
   /home/rocky/.ssh/id_ed25519:
     exists: false
   /etc/docker/daemon.json:
