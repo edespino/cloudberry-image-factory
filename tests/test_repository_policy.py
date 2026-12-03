@@ -317,6 +317,20 @@ class RepositoryPolicyTests(unittest.TestCase):
                 with self.subTest(template=str(template), script=script):
                     self.assertNotIn(script, content)
 
+    def test_partner_workstation_login_path_includes_usr_local_bin(self) -> None:
+        template = (
+            REPOSITORY / "vm-images/aws/partner-workstation/build/rocky9/main.pkr.hcl"
+        ).read_text()
+        self.assertIn("scripts/system_add_login_path.sh", template)
+        goss = (
+            REPOSITORY
+            / "vm-images/aws/partner-workstation/build/rocky9/tests/goss.yaml"
+        ).read_text()
+        self.assertIn("/etc/profile.d/00-usr-local-bin.sh", goss)
+        login = "sudo -n -iu rocky bash -lc 'command -v kubectl'"
+        self.assertIn(login, goss)
+        self.assertNotIn("PATH=", goss.split(login, 1)[1].split("\n", 1)[0])
+
     def test_template_comments_explain_description_omission_without_version_pin(self) -> None:
         for template in sorted(
             REPOSITORY.glob("vm-images/aws/*/build/*/main.pkr.hcl")

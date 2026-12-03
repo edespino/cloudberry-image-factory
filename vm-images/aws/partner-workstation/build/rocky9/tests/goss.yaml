@@ -96,6 +96,10 @@ file:
     exists: true
     mode: "0644"
     filetype: file
+  /etc/profile.d/00-usr-local-bin.sh:
+    exists: true
+    mode: "0644"
+    filetype: file
 
 command:
   "/usr/local/bin/aws --version":
@@ -150,3 +154,7 @@ command:
   "sudo -n -u rocky env HOME=/home/rocky PATH=/home/rocky/.local/bin:/usr/local/bin:/usr/bin:/bin /home/rocky/.local/bin/claude --version < /dev/null":
     exit-status: 0
     timeout: 15000
+  "sudo -n -iu rocky bash -lc 'command -v kubectl'":
+    exit-status: 0
+    stdout: ["/usr/local/bin/kubectl"]
+    timeout: 10000
