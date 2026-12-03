@@ -189,6 +189,7 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 
 **partner-workstation** (rocky9):
 - Omnistrate, kubectl, k9s, and Claude Code
+- A rocky login shell includes `/usr/local/bin` on `PATH`
 - No compile toolchain: no Go, Java, Maven, or Cloudberry build dependencies
 - Claude is `system_add_claude.sh` only. The rest of the AI toolchain does not ship here.
 

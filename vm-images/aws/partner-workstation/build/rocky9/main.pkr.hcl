@@ -105,6 +105,10 @@ build {
   }
 
   provisioner "shell" {
+    script = "scripts/system_add_login_path.sh"
+  }
+
+  provisioner "shell" {
     script = "../../../../common/scripts/system_add_awscli.sh"
   }
 
