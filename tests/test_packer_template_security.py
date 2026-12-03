@@ -145,7 +145,17 @@ class PackerTemplateSecurityTests(unittest.TestCase):
             content = template.read_text()
             with self.subTest(template=template):
                 self.assertIn('variable "subnet_id"', content)
-                self.assertNotIn("kms_key_id", content)
+                if template.parents[2].name == "partner-workstation":
+                    self.assertIn(
+                        'kms_key_id            = "alias/partner-workstation-ami"',
+                        content,
+                    )
+                    self.assertEqual(content.count("kms_key_id"), 1)
+                    self.assertNotIn("encrypt_boot =", content)
+                    self.assertNotIn("arn:aws:kms", content)
+                    self.assertNotIn("alias/aws/ebs", content)
+                else:
+                    self.assertNotIn("kms_key_id", content)
                 for block in amazon_ebs_blocks(content):
                     for line in expected:
                         self.assertEqual(block.count(line), 1, line)

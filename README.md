@@ -190,6 +190,7 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 **partner-workstation** (rocky9):
 - Omnistrate, kubectl, k9s, and Claude Code
 - A rocky login shell includes `/usr/local/bin` on `PATH`
+- The root volume is encrypted with `alias/partner-workstation-ami`, so the registered image is shareable. The account default key is not.
 - No compile toolchain: no Go, Java, Maven, or Cloudberry build dependencies
 - Claude is `system_add_claude.sh` only. The rest of the AI toolchain does not ship here.
 
@@ -223,7 +224,7 @@ security group use the first available subnet tagged `Purpose=ami-build`, and
 the build stops if there is none. `BUILD_AZ=us-west-2b` selects the subnet in
 that Availability Zone instead of the first by zone name, for example when
 `g6.xlarge` has no capacity in us-west-2a. Volumes use the account's default EBS
-encryption. Images stay in this account; they are not shared to others.
+encryption, except `partner-workstation`, which names `alias/partner-workstation-ami` on the root volume. Images stay in this account; they are not shared to others.
 
 **Network and access.** Builders and test instances run in the private
 `Purpose=ami-build` subnets with no public IP and no inbound rule, and are

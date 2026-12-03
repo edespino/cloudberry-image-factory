@@ -90,6 +90,11 @@ source "amazon-ebs" "base-build-image" {
     volume_size           = 24
     volume_type           = "gp2"
     delete_on_termination = true
+    # Name the customer-managed alias here so the registered image is the
+    # shareable one. Do not set encrypt_boot: that copies the image onto
+    # the account default key at the end of the build.
+    encrypted             = true
+    kms_key_id            = "alias/partner-workstation-ami"
   }
 }
 
