@@ -18,7 +18,7 @@ Builds are started locally with `vm-images/scripts/packer-build-and-test.sh` and
 │  ┌─────────────────┐  ┌──────────────────┐  ┌────────────────────────┐ │
 │  │  Common Scripts │  │  Family/OS       │  │  GitHub Actions        │ │
 │  │  (60 scripts)   │  │  Build Configs   │  │  validate.yml          │ │
-│  │                 │  │  (9 targets, 3   │  │  - unit tests          │ │
+│  │                 │  │  (10 targets, 4  │  │  - unit tests          │ │
 │  │                 │  │   families)      │  │  - packer validate     │ │
 │  └─────────────────┘  └──────────────────┘  │  (no AWS access)       │ │
 │                                             └────────────────────────┘ │
@@ -91,6 +91,8 @@ cloudberry-image-factory/
 │       │   ├── rocky9/           # SynxDB Cloud on Rocky Linux 9
 │       │   ├── rocky10/          # SynxDB Cloud on Rocky Linux 10
 │       │   └── ubuntu24/         # SynxDB Cloud on Ubuntu 24.04
+│       ├── partner-workstation/build/
+│       │   └── rocky9/           # Partner workstation on Rocky Linux 9
 │       └── agentic/build/
 │           ├── ubuntu26/         # Standalone AI-tooling image on Ubuntu 26.04
 │           ├── ubuntu26-arm64/   # Same image on arm64 (Graviton)
