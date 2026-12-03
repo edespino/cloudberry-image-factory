@@ -27,7 +27,7 @@ This file provides context and guidelines for Claude AI when working on this pro
 
 ## Project Overview
 
-This is a Packer-based infrastructure project for building development-optimized, private-only Amazon Machine Images (AMIs) on AWS. It is organized by **family** — a family is a product line (`cloudberry`, `synxdb-cloud`, `agentic`) that builds AMIs across one or more OS targets, with automated Goss testing.
+This is a Packer-based infrastructure project for building development-optimized, private-only Amazon Machine Images (AMIs) on AWS. It is organized by **family** — a family is a product line (`cloudberry`, `synxdb-cloud`, `agentic`, `partner-workstation`) that builds AMIs across one or more OS targets, with automated Goss testing.
 
 **All AMI builds are started locally** and run in Synx Engineering (`260369602265`, `us-west-2`) with `AWS_PROFILE=synx-engineering`. GitHub Actions (`validate.yml`) runs only offline checks — unit tests and `packer validate` — and has no AWS access.
 
@@ -45,6 +45,7 @@ vm-images/
 └── aws/
     ├── cloudberry/build/{rocky9,rocky10}/
     ├── synxdb-cloud/build/{al2023,rocky9,rocky10,ubuntu24}/
+    ├── partner-workstation/build/rocky9/
     └── agentic/build/{ubuntu26,ubuntu26-arm64,ubuntu26-gpu}/
         # Each build directory contains:
         #   main.pkr.hcl   - Packer configuration
@@ -57,7 +58,7 @@ from the path it is run from: `vm-images/<cloud>/<family>/build/<os>`. There is
 no registry file to update when adding a target — the path *is* the
 configuration.
 
-## Current Platforms (9 targets)
+## Current Platforms (10 targets)
 
 | Family | OS Target | Package Manager | Notes |
 |--------|-----------|-----------------|-------|
@@ -67,6 +68,7 @@ configuration.
 | synxdb-cloud | rocky9 | RPM (dnf) | SynxDB Cloud ops image |
 | synxdb-cloud | rocky10 | RPM (dnf) | SynxDB Cloud workstation image |
 | synxdb-cloud | ubuntu24 | APT | SynxDB Cloud workstation image |
+| partner-workstation | rocky9 | RPM (dnf) | Partner workstation. Omnistrate, kubectl, k9s, and Claude Code. No compile toolchain |
 | agentic | ubuntu26 | APT | Standalone from stock Ubuntu 26.04; AI tooling |
 | agentic | ubuntu26-arm64 | APT | arm64/Graviton sibling of ubuntu26; no dysk |
 | agentic | ubuntu26-gpu | APT | x86_64 NVIDIA L4 image chained from the ubuntu26 `-PASSED` AMI; g6.xlarge builder |
@@ -74,7 +76,7 @@ configuration.
 Archived 2026-07-24 (recoverable from git history): al2023, centos10, debian12, ubuntu20, ubuntu22.
 Retired 2026-07-27 (recoverable from git history): al2023-synxdb-elastic, rocky8.
 
-**AI tooling is agentic-only.** Scripts such as `system_add_claude.sh`,
+**AI tooling is agentic-only**, except `partner-workstation` may reference `system_add_claude.sh`. Scripts such as `system_add_claude.sh`,
 `system_add_ai_toolchain.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`,
 and `system_add_beads.sh` must never be referenced by a `cloudberry` or
 `synxdb-cloud` template — a repository policy test enforces this boundary.
