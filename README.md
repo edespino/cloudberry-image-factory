@@ -131,8 +131,9 @@ cloudberry-image-factory/
 **Common Features Across All Builds:**
 - Docker Community Edition with 1GB shared memory
 - Goss validation testing framework
-- Cloudberry Database build dependencies
 - Development tools and utilities
+
+Cloudberry Database build dependencies are on the `cloudberry` family only. `partner-workstation` and `synxdb-cloud` do not ship that compile toolchain.
 
 ## Development Stack
 
@@ -186,10 +187,15 @@ cloudberry-image-factory/
 - SynxDB-branded AMI naming and MOTD
 - No build-time Cloudsmith credentials are required; the DBaaS package provisioner is disabled
 
+**partner-workstation** (rocky9):
+- Omnistrate, kubectl, k9s, and Claude Code
+- No compile toolchain: no Go, Java, Maven, or Cloudberry build dependencies
+- Claude is `system_add_claude.sh` only. The rest of the AI toolchain does not ship here.
+
 **agentic** (ubuntu26, ubuntu26-arm64, ubuntu26-gpu):
 - `ubuntu26` / `ubuntu26-arm64`: standalone from the stock Ubuntu 26.04 `ubuntu-resolute` minimal AMI (not chained from another family)
 - `ubuntu26-gpu`: chained from the newest `agentic/ubuntu26` `-PASSED` AMI (matched on the `Name` tag) via `base_family`/`base_os` HCL variables; layers only the GPU stack (NVIDIA 580 server driver held via `apt-mark`, `nvidia-smi`, `nvtop`, Ollama bound to loopback, no model weights). Built on `g6.xlarge` so a build-time smoke test runs against a real L4; goss stays hardware-independent because the test instance has no GPU
-- AI tooling ships only here: `system_add_ai_toolchain.sh`, `system_add_claude.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`, `system_add_beads.sh`, and related agent CLIs
+- AI tooling ships here: `system_add_ai_toolchain.sh`, `system_add_claude.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`, `system_add_beads.sh`, and related agent CLIs. `partner-workstation` also ships `system_add_claude.sh` and none of the other scripts in this list.
 - Future agentic targets are expected to chain from a base family's `*-PASSED` AMI via `base_family`/`base_os` HCL variables rather than building standalone
 
 ## Getting Started

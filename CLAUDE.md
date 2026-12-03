@@ -119,7 +119,7 @@ A new family needs no workflow edits — `validate.yml` selects targets
 dynamically from the directory layout (see `.github/scripts/compute-build-matrix.sh`).
 
 1. Create `vm-images/aws/<family>/build/<os>/` with `main.pkr.hcl`, `scripts/`, `tests/goss.yaml`.
-2. Decide whether the family ships AI tooling. Only `agentic` may.
+2. Decide whether the family ships AI tooling. Only `agentic` may ship the AI toolchain. `partner-workstation` may reference `system_add_claude.sh` and no other AI script.
 3. Update the Current Platforms table above and the Repository Structure/Supported Builds sections in `README.md`.
 4. Build and test locally before pushing: `../../../../scripts/packer-build-and-test.sh`.
 
