@@ -334,9 +334,9 @@ build {
     script = "../../../../common/scripts/system_add_zellij.sh"
   }
 
-  # Install herdr (agent multiplexer)
+  # Install herdr-core (hc) system-wide
   provisioner "shell" {
-    script = "../../../../common/scripts/system_add_herdr.sh"
+    script = "../../../../common/scripts/system_add_herdr_core.sh"
   }
 
   # Install hwatch (modern watch alternative)

@@ -41,7 +41,7 @@ vm-images/
 │   ├── private-runtime-key.py        # Temporary SSH key handling
 │   └── validate-ami-metadata.py      # Confirms AMI is not-publicly-shared
 ├── common/
-│   ├── scripts/                      # Shared provisioners (60 scripts)
+│   ├── scripts/                      # Shared provisioners (61 scripts)
 │   └── tests/                        # Shared Goss fragments (gossfile includes)
 └── aws/
     ├── cloudberry/build/{rocky9,rocky10,rocky10-arm64,debian13,debian13-arm64}/
@@ -82,6 +82,7 @@ Retired 2026-07-27 (recoverable from git history): al2023-synxdb-elastic, rocky8
 
 **AI tooling is agentic-only**, except `partner-workstation` may reference `system_add_claude.sh`. Scripts such as `system_add_claude.sh`,
 `system_add_ai_toolchain.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`,
+`system_add_herdr_core.sh`,
 and `system_add_beads.sh` must never be referenced by a `cloudberry` or
 `synxdb-cloud` template — a repository policy test enforces this boundary.
 
@@ -287,7 +288,7 @@ Packer Build → Provisioners Execute → AMI Created → Test Instance Launched
 
 ## Key Files
 
-- `vm-images/common/scripts/` - Shared provisioners (60 scripts)
+- `vm-images/common/scripts/` - Shared provisioners (61 scripts)
 - `vm-images/scripts/packer-build-and-test.sh` - Main build orchestrator
 - `vm-images/scripts/check-pinned-checksums.py` - Stored checksum preflight for the target being built
 - `.github/scripts/compute-build-matrix.sh` - Selects targets for `validate.yml`

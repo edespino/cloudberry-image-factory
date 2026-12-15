@@ -205,7 +205,7 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 **agentic** (ubuntu26, ubuntu26-arm64, ubuntu26-gpu):
 - `ubuntu26` / `ubuntu26-arm64`: standalone from the stock Ubuntu 26.04 `ubuntu-resolute` minimal AMI (not chained from another family)
 - `ubuntu26-gpu`: chained from the newest `agentic/ubuntu26` `-PASSED` AMI (matched on the `Name` tag) via `base_family`/`base_os` HCL variables; layers only the GPU stack (NVIDIA 580 server driver held via `apt-mark`, `nvidia-smi`, `nvtop`, Ollama bound to loopback, no model weights). Built on `g6.xlarge` so a build-time smoke test runs against a real L4; goss stays hardware-independent because the test instance has no GPU
-- AI tooling ships here: `system_add_ai_toolchain.sh`, `system_add_claude.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`, `system_add_beads.sh`, and related agent CLIs. `partner-workstation` also ships `system_add_claude.sh` and none of the other scripts in this list.
+- AI tooling ships here: `system_add_ai_toolchain.sh`, `system_add_claude.sh`, `system_add_omnigent.sh`, `system_add_herdr.sh`, `system_add_herdr_core.sh`, `system_add_beads.sh`, and related agent CLIs. `ubuntu26` runs `system_add_herdr_core.sh` (`/usr/local/bin/herdr-core` and symlink `/usr/local/bin/hc`). `ubuntu26-arm64` still runs `system_add_herdr.sh` (`/usr/local/bin/herdr`). `ubuntu26-gpu` chains from ubuntu26, so its goss asserts `hc`. `partner-workstation` also ships `system_add_claude.sh` and none of the other scripts in this list.
 - Future agentic targets are expected to chain from a base family's `*-PASSED` AMI via `base_family`/`base_os` HCL variables rather than building standalone
 
 ## Getting Started
