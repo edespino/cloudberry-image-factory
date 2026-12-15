@@ -345,70 +345,131 @@ class RepositoryPolicyTests(unittest.TestCase):
             i += 1
         return "".join(out)
 
-    def _shell_blocks(self, text: str) -> list[str]:
+    def _hcl_tokens(self, text: str) -> list[tuple[str, str]]:
         code = self._hcl_without_comments(text)
-        blocks: list[str] = []
-        needle = 'provisioner "shell"'
-        start = 0
-        while True:
-            at = code.find(needle, start)
-            if at < 0:
-                return blocks
-            brace = code.find("{", at + len(needle))
-            if brace < 0:
-                self.fail("shell provisioner has no block")
-            depth = 0
-            in_string = False
-            i = brace
-            while i < len(code):
-                ch = code[i]
-                if in_string:
-                    if ch == "\\":
+        tokens: list[tuple[str, str]] = []
+        i = 0
+        while i < len(code):
+            ch = code[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if ch == '"':
+                i += 1
+                chars: list[str] = []
+                while i < len(code):
+                    if code[i] == "\\" and i + 1 < len(code):
+                        chars.append(code[i + 1])
                         i += 2
                         continue
-                    if ch == '"':
-                        in_string = False
-                elif ch == '"':
-                    in_string = True
-                elif ch == "{":
-                    depth += 1
-                elif ch == "}":
-                    depth -= 1
-                    if depth == 0:
-                        blocks.append(code[brace + 1:i])
-                        start = i + 1
+                    if code[i] == '"':
+                        i += 1
                         break
+                    chars.append(code[i])
+                    i += 1
+                tokens.append(("str", "".join(chars)))
+                continue
+            if ch in "{}[]=,":
+                tokens.append(("punct", ch))
                 i += 1
-            else:
-                self.fail("shell provisioner block does not close")
-        return blocks
+                continue
+            end = i + 1
+            while end < len(code) and not code[end].isspace() and code[end] not in '{}[]=,"':
+                end += 1
+            tokens.append(("ident", code[i:end]))
+            i = end
+        return tokens
+
+    def _take_block(
+        self, tokens: list[tuple[str, str]], start: int
+    ) -> tuple[list[tuple[str, str]], int]:
+        depth = 1
+        body: list[tuple[str, str]] = []
+        i = start
+        while i < len(tokens):
+            if tokens[i] == ("punct", "{"):
+                depth += 1
+            elif tokens[i] == ("punct", "}"):
+                depth -= 1
+                if depth == 0:
+                    return body, i + 1
+            body.append(tokens[i])
+            i += 1
+        self.fail("HCL block does not close")
+        return body, i
+
+    def _attribute_strings(
+        self, body: list[tuple[str, str]], name: str
+    ) -> list[str]:
+        found: list[str] = []
+        depth = 0
+        i = 0
+        while i < len(body):
+            kind, value = body[i]
+            if kind == "punct" and value == "{":
+                depth += 1
+            elif kind == "punct" and value == "}":
+                depth -= 1
+            elif (
+                depth == 0
+                and kind == "ident"
+                and value == name
+                and i + 1 < len(body)
+                and body[i + 1] == ("punct", "=")
+            ):
+                if i + 2 >= len(body):
+                    self.fail(f"HCL attribute {name} has no value")
+                value_kind, value_text = body[i + 2]
+                if value_kind == "str":
+                    found.append(value_text)
+                    i += 3
+                    continue
+                if value_text == "[":
+                    i += 3
+                    while i < len(body) and body[i] != ("punct", "]"):
+                        if body[i][0] == "str":
+                            found.append(body[i][1])
+                        i += 1
+                    i += 1
+                    continue
+            i += 1
+        return found
 
     def _shell_script_basenames(self, text: str) -> list[str]:
+        tokens = self._hcl_tokens(text)
         names: list[str] = []
-        for block in self._shell_blocks(text):
-            names.extend(
-                Path(path).name
-                for path in re.findall(
-                    r'(?m)^\s*script\s*=\s*"([^"]+)"', block
-                )
-            )
-            for body in re.findall(
-                r"(?m)^\s*scripts\s*=\s*\[(.*?)\]", block, re.S
+        i = 0
+        while i < len(tokens):
+            if (
+                tokens[i] == ("ident", "provisioner")
+                and i + 2 < len(tokens)
+                and tokens[i + 1] == ("str", "shell")
+                and tokens[i + 2] == ("punct", "{")
             ):
-                names.extend(
-                    Path(path).name for path in re.findall(r'"([^"]+)"', body)
-                )
+                body, i = self._take_block(tokens, i + 3)
+                for path in self._attribute_strings(body, "script"):
+                    names.append(Path(path).name)
+                for path in self._attribute_strings(body, "scripts"):
+                    names.append(Path(path).name)
+                continue
+            i += 1
         return names
 
     def _base_os_default(self, text: str) -> str | None:
-        code = self._hcl_without_comments(text)
-        block = re.search(r'variable\s+"base_os"\s*\{([^{}]*)\}', code)
-        if block is None:
-            return None
-        default = re.search(r'\bdefault\s*=\s*"([^"]+)"', block.group(1))
-        if default is None:
-            return None
-        return default.group(1)
+        tokens = self._hcl_tokens(text)
+        i = 0
+        while i < len(tokens):
+            if (
+                tokens[i] == ("ident", "variable")
+                and i + 2 < len(tokens)
+                and tokens[i + 1] == ("str", "base_os")
+                and tokens[i + 2] == ("punct", "{")
+            ):
+                body, _end = self._take_block(tokens, i + 3)
+                defaults = self._attribute_strings(body, "default")
+                return defaults[0] if defaults else None
+            i += 1
+        return None
 
     def _goss_sections(self, text: str) -> tuple[dict, dict]:
         import yaml
@@ -420,28 +481,72 @@ class RepositoryPolicyTests(unittest.TestCase):
             self.fail("goss file or command section is not a mapping")
         return files, commands
 
+    def _effective_command(self, key: object, body: object) -> tuple[str, object]:
+        if not isinstance(body, dict):
+            self.fail(f"goss command {key} is not a mapping")
+        status = body.get("exit-status")
+        override = body.get("exec")
+        if override not in (None, ""):
+            if not isinstance(override, str):
+                self.fail(f"goss exec for {key} is not a string")
+            return override, status
+        return str(key), status
+
+    def _runs_binary(self, command: str, path: str) -> bool:
+        return (
+            re.search(
+                rf"(?<![\w./-]){re.escape(path)}(?![\w.-])",
+                command,
+            )
+            is not None
+        )
+
+    def _assert_version(
+        self,
+        commands: dict,
+        binary: str,
+        rejected: tuple[str, ...],
+    ) -> None:
+        rows = [
+            self._effective_command(key, body) for key, body in commands.items()
+        ]
+        versions = [
+            command
+            for command, status in rows
+            if status == 0
+            and "--version" in command
+            and self._runs_binary(command, binary)
+        ]
+        self.assertTrue(versions, f"missing {binary} --version")
+        for command, _status in rows:
+            for path in rejected:
+                self.assertFalse(
+                    self._runs_binary(command, path),
+                    f"{command} runs {path}",
+                )
+
     def _assert_core_herdr(self, files: dict, commands: dict) -> None:
         core = "/usr/local/bin/herdr-core"
         link = "/usr/local/bin/hc"
-        version = "/usr/local/bin/hc --version < /dev/null"
         self.assertEqual(files[core].get("exists"), True)
         self.assertEqual(files[core].get("filetype"), "file")
         self.assertEqual(files[link].get("exists"), True)
         self.assertEqual(files[link].get("filetype"), "symlink")
         self.assertEqual(files[link].get("linked-to"), "herdr-core")
-        self.assertEqual(commands[version].get("exit-status"), 0)
         self.assertNotIn("/usr/local/bin/herdr", files)
-        self.assertNotIn("/usr/local/bin/herdr --version < /dev/null", commands)
+        self._assert_version(commands, link, ("/usr/local/bin/herdr",))
 
     def _assert_legacy_herdr(self, files: dict, commands: dict) -> None:
         binary = "/usr/local/bin/herdr"
-        version = "/usr/local/bin/herdr --version < /dev/null"
         self.assertEqual(files[binary].get("exists"), True)
         self.assertEqual(files[binary].get("filetype"), "file")
-        self.assertEqual(commands[version].get("exit-status"), 0)
         self.assertNotIn("/usr/local/bin/herdr-core", files)
         self.assertNotIn("/usr/local/bin/hc", files)
-        self.assertNotIn("/usr/local/bin/hc --version < /dev/null", commands)
+        self._assert_version(
+            commands,
+            binary,
+            ("/usr/local/bin/hc", "/usr/local/bin/herdr-core"),
+        )
 
     def _herdr_install_kind(self, target_dir: Path, seen: set[Path] | None = None) -> str:
         if seen is None:
@@ -502,6 +607,29 @@ class RepositoryPolicyTests(unittest.TestCase):
         }
         """
         self.assertEqual(self._base_os_default(chained), "ubuntu26-arm64")
+        spaced = """
+        provisioner  "shell" {
+          script = "../../../../common/scripts/system_add_herdr.sh"
+        }
+        provisioner "shell" {
+          script = "../../../../common/scripts/system_add_herdr_core.sh"
+        }
+        """
+        self.assertEqual(
+            self._shell_script_basenames(spaced),
+            ["system_add_herdr.sh", "system_add_herdr_core.sh"],
+        )
+        nested = """
+        variable "base_os" {
+          type = string
+          default = "ubuntu26"
+          validation {
+            condition = true
+            error_message = "no"
+          }
+        }
+        """
+        self.assertEqual(self._base_os_default(nested), "ubuntu26")
 
     def test_goss_herdr_entries_come_from_mappings(self) -> None:
         legacy = """
@@ -530,6 +658,37 @@ class RepositoryPolicyTests(unittest.TestCase):
             exit-status: 0
         """
         self._assert_core_herdr(*self._goss_sections(core))
+        overridden = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "/usr/local/bin/hc --version < /dev/null":
+            exit-status: 0
+            exec: "true"
+          "/usr/local/bin/herdr --version":
+            exit-status: 0
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(overridden))
+        stale_hc = """
+        file:
+          /usr/local/bin/herdr:
+            exists: true
+            filetype: file
+        command:
+          "/usr/local/bin/herdr --version < /dev/null":
+            exit-status: 0
+          "/usr/local/bin/hc --version":
+            exit-status: 0
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_legacy_herdr(*self._goss_sections(stale_hc))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
