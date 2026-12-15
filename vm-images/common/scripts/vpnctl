@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# OpenVPN control.
+# Tunnel outlives the credential helper (openvpn daemon).
+#
+# Usage: vpnctl {on|off|status|verify|doctor}
+#
+# Secrets (first hit wins):
+#   1) already-exported VPN_OVPN (raw) or VPN_CONFIG_BASE64, plus username and password
+#   2) ENV_FILE (if set), sourced, mode must be 600 or 400
+#   3) ~/.config/vpnctl/credentials.env (mode 600 or 400)
+#   4) op run using the host pointer file, op-account, and the bootstrap token
+#      Account address: one line in ~/.config/vpnctl/op-account (mode 600 or 400)
+#      The pointer file is supplied on the host. It is not part of the image.
+#   5) ~/.claude/.env then $PWD/.env (legacy)
+set -euo pipefail
+
+resolve_self() {
+  local src="${BASH_SOURCE[0]}"
+  while [[ -L "$src" ]]; do
+    local dir
+    dir="$(cd -P "$(dirname "$src")" && pwd)"
+    src="$(readlink "$src")"
+    [[ "$src" != /* ]] && src="$dir/$src"
+  done
+  cd -P "$(dirname "$src")" && pwd
+}
+
+SCRIPT_DIR="$(resolve_self)"
+INNER="${SCRIPT_DIR}/vpnctl-inner.sh"
+HOST_DIR="${VPNCTL_CONFIG_DIR:-${HOME}/.config/vpnctl}"
+HOST_CREDS="${VPNCTL_CREDS_FILE:-${HOST_DIR}/credentials.env}"
+OP_ENV_FILE="${VPNCTL_OP_ENV:-${HOST_DIR}/op-vpn.env}"
+OP_ACCOUNT_FILE="${VPNCTL_OP_ACCOUNT:-${HOST_DIR}/op-account}"
+BOOTSTRAP_TOKEN_FILE="${ACCESS_BOOTSTRAP_TOKEN_FILE:-${HOME}/.config/access/bootstrap-token}"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+have_secrets() {
+  [[ -n "${VPN_USERNAME:-}" && -n "${VPN_PASSWORD:-}" ]] \
+    && [[ -n "${VPN_OVPN:-}" || -n "${VPN_CONFIG_BASE64:-}" ]]
+}
+
+load_creds_file() {
+  local f="$1"
+  [[ -f "$f" ]] || return 1
+  local mode owner
+  mode="$(stat -c '%a' "$f")"
+  owner="$(stat -c '%u' "$f")"
+  [[ "$owner" == "$(id -u)" ]] || die "refusing $f (owner uid mismatch)"
+  [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing $f (mode $mode; require 600 or 400)"
+  set -a
+  # shellcheck disable=SC1090
+  source "$f"
+  set +a
+  have_secrets
+}
+
+try_load_local_secrets() {
+  have_secrets && return 0
+  [[ -n "${ENV_FILE:-}" ]] && load_creds_file "$ENV_FILE" && return 0
+  load_creds_file "$HOST_CREDS" && return 0
+  if [[ -f "${HOME}/.claude/.env" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${HOME}/.claude/.env"
+    set +a
+    have_secrets && return 0
+  fi
+  if [[ -f "${PWD}/.env" ]]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "${PWD}/.env"
+    set +a
+    have_secrets && return 0
+  fi
+  return 1
+}
+
+# Print the account address on stdout. Never include it in an error.
+read_op_account() {
+  local mode owner line raw extra
+  [[ -f "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
+  [[ -r "$OP_ACCOUNT_FILE" ]] || die "cannot read ${OP_ACCOUNT_FILE}"
+  mode="$(stat -c '%a' "$OP_ACCOUNT_FILE")"
+  owner="$(stat -c '%u' "$OP_ACCOUNT_FILE")"
+  [[ "$owner" == "$(id -u)" ]] || die "refusing ${OP_ACCOUNT_FILE} (owner uid mismatch)"
+  [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing ${OP_ACCOUNT_FILE} (mode ${mode}; require 600 or 400)"
+  line=""
+  extra=0
+  while IFS= read -r raw || [[ -n "${raw}" ]]; do
+    if [[ "$raw" =~ ^[[:space:]]*$ ]]; then
+      continue
+    fi
+    if [[ -n "$line" ]]; then
+      extra=1
+      break
+    fi
+    line="$raw"
+  done < "$OP_ACCOUNT_FILE"
+  [[ "$extra" -eq 0 ]] || die "${OP_ACCOUNT_FILE} must contain a single line"
+  line="${line#"${line%%[![:space:]]*}"}"
+  line="${line%"${line##*[![:space:]]}"}"
+  [[ -n "$line" ]] || die "${OP_ACCOUNT_FILE} is empty"
+  printf '%s' "$line"
+}
+
+# Re-exec under op run so secrets never linger in the parent shell.
+run_via_op() {
+  local cmd="$1" mode account
+  command -v op >/dev/null 2>&1 || return 1
+  [[ -f "$OP_ENV_FILE" ]] || return 1
+  [[ -f "$BOOTSTRAP_TOKEN_FILE" ]] || return 1
+  mode="$(stat -c '%a' "$BOOTSTRAP_TOKEN_FILE")"
+  [[ "$mode" == "600" || "$mode" == "400" ]] || die "bootstrap-token mode ${mode} unsafe"
+  [[ -f "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
+  account="$(read_op_account)"
+  exec env OP_SERVICE_ACCOUNT_TOKEN="$(cat "$BOOTSTRAP_TOKEN_FILE")" \
+    op run --account "$account" --env-file "$OP_ENV_FILE" -- \
+    "$0" --inside-op "$cmd"
+}
+
+report_item() {
+  local vault="$1" name="$2" account="$3" item_json
+  item_json="$(mktemp)"
+  if OP_SERVICE_ACCOUNT_TOKEN="$(cat "$BOOTSTRAP_TOKEN_FILE")" \
+      op item get "$name" --vault "$vault" --account "$account" --format=json \
+      >"$item_json" 2>/dev/null; then
+    python3 - "$item_json" "$vault" "$name" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"1P item {sys.argv[2]}/{sys.argv[3]}: present")
+for f in d.get("fields") or []:
+    lab = f.get("label") or f.get("id")
+    if not lab or lab in ("notesPlain", "notes"):
+        continue
+    print(f"  field {lab}: has_value={bool(f.get('value'))}")
+PY
+  else
+    echo "1P item ${vault}/${name}: MISSING or unreadable"
+  fi
+  rm -f "$item_json"
+}
+
+# Print vault and item pairs from the host pointer. One pair per line, tab separated.
+# The pointer is not part of the image.
+pointer_items() {
+  python3 - "$OP_ENV_FILE" <<'PY'
+import sys
+seen = []
+for raw in open(sys.argv[1]):
+    line = raw.split("#", 1)[0].strip()
+    if "=" not in line:
+        continue
+    val = line.split("=", 1)[1].strip().strip("'\"")
+    parts = val.split("/")
+    if len(parts) < 5 or parts[0] != "op:" or parts[1] != "":
+        continue
+    vault, item = parts[2], parts[3]
+    if not vault or not item:
+        continue
+    pair = (vault, item)
+    if pair in seen:
+        continue
+    seen.append(pair)
+    print(f"{vault}\t{item}")
+PY
+}
+
+cmd_doctor() {
+  local account vault name
+  echo "== vpnctl doctor =="
+  echo "openvpn: $(command -v openvpn || echo MISSING)"
+  openvpn --version 2>&1 | head -1 || true
+  echo "ip: $(command -v ip || echo /usr/sbin/ip)"
+  echo "sudo -n: $(sudo -n true 2>/dev/null && echo ok || echo FAIL)"
+  echo "op: $(command -v op || echo MISSING)"
+  echo "bootstrap-token: $( [[ -f $BOOTSTRAP_TOKEN_FILE ]] && stat -c 'present mode=%a' "$BOOTSTRAP_TOKEN_FILE" || echo absent )"
+  echo "op-env: $OP_ENV_FILE ($( [[ -f $OP_ENV_FILE ]] && echo present || echo absent ))"
+  echo "op-account: $( [[ -f $OP_ACCOUNT_FILE ]] && stat -c 'present mode=%a' "$OP_ACCOUNT_FILE" || echo absent )"
+  echo "host creds: $HOST_CREDS ($( [[ -f $HOST_CREDS ]] && stat -c 'present mode=%a' "$HOST_CREDS" || echo absent ))"
+  echo "ambient secrets: $(have_secrets && echo set || echo unset)"
+  echo "inner: $INNER ($( [[ -x $INNER ]] && echo executable || echo MISSING ))"
+  echo "glab: $(command -v glab || echo MISSING)"
+  echo "gitlab host: $( [[ -n ${GITLAB_HOST:-} ]] && echo set || echo unset )"
+  if [[ -f "$OP_ENV_FILE" && -f "$OP_ACCOUNT_FILE" && -f "$BOOTSTRAP_TOKEN_FILE" ]] && command -v op >/dev/null 2>&1; then
+    account="$(read_op_account)"
+    while IFS=$'\t' read -r vault name; do
+      [[ -n "$vault" && -n "$name" ]] || continue
+      report_item "$vault" "$name" "$account"
+    done < <(pointer_items)
+  fi
+  "$INNER" status || true
+}
+
+vpn_status_quick() { "$INNER" status >/dev/null 2>&1; }
+
+main() {
+  local inside=0
+  local cmd="${1:-status}"
+  if [[ "$cmd" == "--inside-op" ]]; then
+    inside=1
+    shift
+    cmd="${1:-status}"
+  fi
+
+  [[ -x "$INNER" ]] || die "missing executable inner: $INNER"
+
+  case "$cmd" in
+    doctor) cmd_doctor ;;
+    status|off) "$INNER" "$cmd" ;;
+    on|verify)
+      if [[ "$inside" -eq 0 ]]; then
+        try_load_local_secrets || true
+        if ! have_secrets; then
+          run_via_op "$cmd" || true
+        fi
+        try_load_local_secrets || true
+      fi
+      if [[ "$cmd" == "on" ]]; then
+        have_secrets || die "missing VPN secrets. Export VPN_OVPN or VPN_CONFIG_BASE64 with VPN_USERNAME and VPN_PASSWORD, or provide ${HOST_CREDS} mode 600 or 400, or ${OP_ENV_FILE} with ${OP_ACCOUNT_FILE} and a bootstrap token."
+        "$INNER" on
+        "$INNER" verify
+      else
+        "$INNER" verify
+      fi
+      ;;
+    -h|--help|help)
+      cat <<'EOF'
+Usage: vpnctl {on|off|status|verify|doctor}
+
+Secrets, first hit wins:
+  1. VPN_OVPN or VPN_CONFIG_BASE64, plus VPN_USERNAME and VPN_PASSWORD
+  2. ENV_FILE, mode 600 or 400
+  3. ~/.config/vpnctl/credentials.env, mode 600 or 400
+  4. op run using the host pointer, op-account, and the bootstrap token
+  5. ~/.claude/.env, then $PWD/.env
+EOF
+      ;;
+    *) die "usage: vpnctl {on|off|status|verify|doctor}" ;;
+  esac
+}
+
+main "$@"

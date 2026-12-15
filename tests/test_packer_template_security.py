@@ -22,6 +22,12 @@ WORLD_OPEN_CIDR = re.compile(r'(?<![0-9A-Fa-f:.])(?:0\.0\.0\.0/0|::/0)(?![0-9])'
 
 PROVISIONER_HEADER = re.compile(r'\bprovisioner\s+"[^"]+"\s*\{')
 PROVISIONER_SCRIPT = re.compile(r'(?m)^\s*script\s*=\s*"([^"]*)"')
+# ssh-keygen -R removes a known_hosts entry. Any other flag is treated as
+# key generation and stays limited to the first-boot installer.
+SSH_KEYGEN_OTHER = re.compile(r"(?<![\w-])ssh-keygen\s+-(?!R\b)")
+SSH_KEYGEN_GENERATE = re.compile(
+    r"(?<![\w-])ssh-keygen\b[^\n]*\s-(?:t|b|N|C|q)\b"
+)
 
 
 def strip_hcl_comments(content: str) -> str:
@@ -223,10 +229,14 @@ class PackerTemplateSecurityTests(unittest.TestCase):
 
     def test_images_bake_no_ssh_key_pairs(self) -> None:
         # A key generated at build time is shared by every instance. Only the
-        # first-boot unit installer may call ssh-keygen, and nothing may carry
+        # first-boot unit installer may generate a key. ssh-keygen -R drops a
+        # known_hosts line and is allowed in any script. Nothing may carry
         # private-key material.
+        self.assertIsNone(SSH_KEYGEN_OTHER.search('ssh-keygen -R "$GITLAB_HOST"'))
+        self.assertIsNone(SSH_KEYGEN_GENERATE.search('ssh-keygen -R "$GITLAB_HOST"'))
+        self.assertIsNotNone(SSH_KEYGEN_OTHER.search('ssh-keygen -q -t ed25519 -N ""'))
+        self.assertIsNotNone(SSH_KEYGEN_GENERATE.search("ssh-keygen -R host -t ed25519"))
         allowed = {"vm-images/common/scripts/system_add_dbadmin_ssh_keygen.sh"}
-        keygen_call = re.compile(r"(?<![\w-])ssh-keygen\s+-")
         private_key = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
         sources = [
             *REPOSITORY.glob("vm-images/common/scripts/*.sh"),
@@ -241,7 +251,8 @@ class PackerTemplateSecurityTests(unittest.TestCase):
             with self.subTest(source=relative):
                 self.assertIsNone(private_key.search(content))
                 if relative not in allowed:
-                    self.assertIsNone(keygen_call.search(content))
+                    self.assertIsNone(SSH_KEYGEN_OTHER.search(content))
+                    self.assertIsNone(SSH_KEYGEN_GENERATE.search(content))
                 self.assertNotIn("GENERATE_SSH_KEYPAIR", content)
 
     def test_dbadmin_templates_install_first_boot_keys_before_cleanup(self) -> None:

@@ -39,6 +39,10 @@ package:
   time: {installed: true}
   tree: {installed: true}
 
+  # OpenVPN and GitLab CLI (official glab 1.140.0 package)
+  openvpn: {installed: true}
+  glab: {installed: true}
+
   # Python
   python3: {installed: true}
   python3-venv: {installed: true}
@@ -409,6 +413,29 @@ file:
     exists: true
     filetype: file
 
+  # OpenVPN and GitLab CLI
+  /usr/sbin/openvpn:
+    exists: true
+    filetype: file
+  /usr/bin/glab:
+    exists: true
+    filetype: file
+
+  # VPN control scripts, on the default PATH.
+  # The pointer and the account file are supplied on the host, not in the image.
+  /usr/local/bin/vpnctl:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /usr/local/bin/vpnctl-inner.sh:
+    exists: true
+    mode: "0755"
+    filetype: file
+  /home/ubuntu/.config/vpnctl/op-vpn.env:
+    exists: false
+  /home/ubuntu/.config/vpnctl/op-account:
+    exists: false
+
   # Swap file configuration
   /swapfile:
     exists: true
@@ -738,6 +765,24 @@ command:
     exit-status: 0
     stdout: ["vm.vfs_cache_pressure = 50"]
     timeout: 5000
+
+  # OpenVPN binary
+  "command -v openvpn":
+    exit-status: 0
+    stdout: ["/usr/sbin/openvpn"]
+    timeout: 5000
+
+  # GitLab CLI must be the release build, not the archive package
+  "/usr/bin/glab version":
+    exit-status: 0
+    stdout: ["1.140.0"]
+    timeout: 10000
+
+  # vpnctl on a non-login PATH (/usr/local/bin, not ~/.local/bin)
+  "sudo -n -u ubuntu env -i HOME=/home/ubuntu bash --noprofile --norc -c 'command -v vpnctl'":
+    exit-status: 0
+    stdout: ["/usr/local/bin/vpnctl"]
+    timeout: 10000
 
 # Process checks
 process:
