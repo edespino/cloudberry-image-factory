@@ -33,6 +33,9 @@
 #   instances, AMIs, and security groups.
 # - The script cleans up resources upon completion or failure to avoid
 #   unnecessary costs.
+# - A new build checks stored sha256 and sha512 pins in the shell
+#   provisioners this target runs (check-pinned-checksums.py) before any
+#   AWS call. --existing-ami skips that check.
 
 # Enable strict mode for better error handling
 set -euo pipefail
@@ -121,7 +124,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &> /dev/null && pwd)"
 CURRENT_DIR="$(pwd)"
 PRIVATE_RUNTIME_HELPER="${SCRIPT_DIR}/private-runtime-key.py"
 AMI_METADATA_HELPER="${SCRIPT_DIR}/validate-ami-metadata.py"
-for helper in "${PRIVATE_RUNTIME_HELPER}" "${AMI_METADATA_HELPER}"; do
+PINNED_CHECKSUM_HELPER="${SCRIPT_DIR}/check-pinned-checksums.py"
+for helper in "${PRIVATE_RUNTIME_HELPER}" "${AMI_METADATA_HELPER}" "${PINNED_CHECKSUM_HELPER}"; do
   if [ -L "${helper}" ] || [ ! -f "${helper}" ] || [ ! -x "${helper}" ]; then
     echo "Required helper is missing or not executable." >&2
     exit 1
@@ -135,6 +139,13 @@ HCL_FILE="${CURRENT_DIR}/main.pkr.hcl"
 if [ ! -f "$HCL_FILE" ]; then
   echo "Error: Packer HCL file not found at ${HCL_FILE}. Aborting."
   exit 1
+fi
+
+# Stored pins only, and only for the provisioners this image runs. A miss
+# stops the build before any AWS call. An existing AMI is not rebuilt.
+if [ -z "${EXISTING_AMI}" ]; then
+  echo "Checking pinned checksums for ${HCL_FILE}..."
+  "${PINNED_CHECKSUM_HELPER}" "${HCL_FILE}"
 fi
 
 # Derive CLOUD, FAMILY, and OS_NAME from the directory structure:

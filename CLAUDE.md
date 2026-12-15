@@ -35,8 +35,9 @@ This is a Packer-based infrastructure project for building development-optimized
 
 ```
 vm-images/
-├── scripts/                          # Harness trio (shared by every family)
+├── scripts/                          # Build scripts (shared by every family)
 │   ├── packer-build-and-test.sh      # Build, test, tag PASSED or discard FAILED, cleanup
+│   ├── check-pinned-checksums.py     # Stored checksums for this target, before any AWS call
 │   ├── private-runtime-key.py        # Temporary SSH key handling
 │   └── validate-ami-metadata.py      # Confirms AMI is not-publicly-shared
 ├── common/
@@ -99,6 +100,8 @@ When a build fails, the harness deregisters the AMI it built and deletes its
 snapshots. `--keep-failed-ami` (or `KEEP_FAILED_AMI=1`) keeps it tagged
 `-FAILED` instead, and an `--existing-ami` under test is only ever tagged,
 never deregistered. All builds are private-only (never publicly shared).
+
+Before a build creates any AWS resource, `check-pinned-checksums.py` checks stored sha256 and sha512 pins in the shell provisioners this target's `main.pkr.hcl` runs, and only the CPU architecture that image builds. A mismatch stops the build. A checksum that the provisioner downloads at install time is not a stored pin and is not preflighted. `--existing-ami` skips the check.
 
 The harness reads the account from the credentials and runs only in Synx
 Engineering (`260369602265`). The account has no default VPC: builds need an
@@ -219,6 +222,7 @@ Before committing, verify:
 - [ ] SSH username matches AMI default user
 - [ ] All scripts executable (`chmod +x`)
 - [ ] README.md updated (Repository Structure + Supported Builds table)
+- [ ] Stored checksum preflight passes: `../../../../scripts/check-pinned-checksums.py main.pkr.hcl`
 - [ ] Local build test passes: `packer validate` and `../../../../scripts/packer-build-and-test.sh`
 
 ## Platform-Specific Notes
@@ -250,6 +254,10 @@ Before committing, verify:
 **Cause:** Goss tests failed or couldn't run; the harness deregistered the AMI and deleted its snapshots
 **Solution:** Check the `goss-test-results-*.xml` and the Packer log; verify all tested packages/tools are installed. Rerun with `--keep-failed-ami` if the image itself must be launched for inspection (it is then tagged `-FAILED`)
 
+### Pinned checksum mismatch
+**Cause:** A stored `NAME_SHA256` or `NAME_SHA512` in a provisioner this target runs does not match the file at its URL. `tony/tmux-config` `master` is one of these pins.
+**Solution:** `check-pinned-checksums.py` prints the computed digest before any AWS call. Update that pin, or point the URL at a fixed commit. A checksum the provisioner downloads at install time is not preflighted.
+
 ### "the build VPC has no NAT gateway"
 **Cause:** The `ami-build-network` stack is deployed with `NatEnabled=false` (the default between build periods)
 **Solution:** Update the stack with `NatEnabled=true`, build, then update it back to `false`
@@ -280,7 +288,8 @@ Packer Build → Provisioners Execute → AMI Created → Test Instance Launched
 ## Key Files
 
 - `vm-images/common/scripts/` - Shared provisioners (60 scripts)
-- `vm-images/scripts/packer-build-and-test.sh` - Main build orchestrator (harness trio)
+- `vm-images/scripts/packer-build-and-test.sh` - Main build orchestrator
+- `vm-images/scripts/check-pinned-checksums.py` - Stored checksum preflight for the target being built
 - `.github/scripts/compute-build-matrix.sh` - Selects targets for `validate.yml`
 - `.github/workflows/validate.yml` - Offline checks (unit tests, packer validate)
 - `infra/engineering-ami-build.cfn.yaml` - Build VPC in Synx Engineering
