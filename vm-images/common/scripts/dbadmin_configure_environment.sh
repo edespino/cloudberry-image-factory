@@ -97,7 +97,7 @@ cp vimrc.tmp "/home/${DB_USERNAME}/.vimrc"
 # Download and verify .tmux.conf configuration
 echo "Downloading and verifying .tmux.conf..."
 TMUX_URL="https://raw.githubusercontent.com/tony/tmux-config/master/.tmux.conf"
-TMUX_SHA256="c166f0934de53dc1e50109262626bde2ef7c1fd534e129040b7a9199ccbf02fc"
+TMUX_SHA256="b3a524263897f9a023f50f4c4de86c47539ca424581b998e9ec7d355c0f463fd"
 
 wget -nv -q "\$TMUX_URL" -O tmux.conf.tmp
 verify_checksum "tmux.conf.tmp" "\$TMUX_SHA256"
