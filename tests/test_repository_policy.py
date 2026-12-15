@@ -522,7 +522,9 @@ class RepositoryPolicyTests(unittest.TestCase):
                 i += 1
                 continue
             if ch == "#":
-                break
+                while i < len(command) and command[i] != "\n":
+                    i += 1
+                continue
             out.append(ch)
             i += 1
         return "".join(out)
@@ -901,6 +903,26 @@ class RepositoryPolicyTests(unittest.TestCase):
         """
         with self.assertRaises(AssertionError):
             self._assert_legacy_herdr(*self._goss_sections(extra_core))
+        commented_line = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "/usr/local/bin/hc --version < /dev/null":
+            exit-status: 0
+          "next line":
+            exit-status: 0
+            exec: |
+              true # prerequisite
+              /usr/local/bin/herdr --version
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(commented_line))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
