@@ -440,10 +440,11 @@ class RepositoryPolicyTests(unittest.TestCase):
         names: list[str] = []
         i = 0
         while i < len(tokens):
+            label = tokens[i + 1] if i + 1 < len(tokens) else None
             if (
                 tokens[i] == ("ident", "provisioner")
+                and label in {("str", "shell"), ("ident", "shell")}
                 and i + 2 < len(tokens)
-                and tokens[i + 1] == ("str", "shell")
                 and tokens[i + 2] == ("punct", "{")
             ):
                 body, i = self._take_block(tokens, i + 3)
@@ -492,14 +493,18 @@ class RepositoryPolicyTests(unittest.TestCase):
             return override, status
         return str(key), status
 
-    def _runs_binary(self, command: str, path: str) -> bool:
-        return (
-            re.search(
-                rf"(?<![\w./-]){re.escape(path)}(?![\w.-])",
-                command,
-            )
-            is not None
-        )
+    def _command_argv(self, command: str) -> list[str]:
+        import shlex
+
+        try:
+            return shlex.split(command, posix=True)
+        except ValueError:
+            self.fail(f"goss command cannot be parsed: {command}")
+            return []
+
+    def _invokes(self, command: str, path: str) -> bool:
+        argv = self._command_argv(command)
+        return bool(argv) and argv[0] == path
 
     def _assert_version(
         self,
@@ -507,21 +512,23 @@ class RepositoryPolicyTests(unittest.TestCase):
         binary: str,
         rejected: tuple[str, ...],
     ) -> None:
-        rows = [
-            self._effective_command(key, body) for key, body in commands.items()
-        ]
+        rows = []
+        for key, body in commands.items():
+            if isinstance(body, dict) and body.get("skip") is True:
+                continue
+            rows.append(self._effective_command(key, body))
         versions = [
             command
             for command, status in rows
             if status == 0
-            and "--version" in command
-            and self._runs_binary(command, binary)
+            and self._invokes(command, binary)
+            and "--version" in self._command_argv(command)[1:]
         ]
         self.assertTrue(versions, f"missing {binary} --version")
         for command, _status in rows:
             for path in rejected:
                 self.assertFalse(
-                    self._runs_binary(command, path),
+                    self._invokes(command, path),
                     f"{command} runs {path}",
                 )
 
@@ -630,6 +637,18 @@ class RepositoryPolicyTests(unittest.TestCase):
         }
         """
         self.assertEqual(self._base_os_default(nested), "ubuntu26")
+        unquoted = """
+        provisioner shell {
+          script = "../../../../common/scripts/system_add_herdr.sh"
+        }
+        provisioner "shell" {
+          script = "../../../../common/scripts/system_add_herdr_core.sh"
+        }
+        """
+        self.assertEqual(
+            self._shell_script_basenames(unquoted),
+            ["system_add_herdr.sh", "system_add_herdr_core.sh"],
+        )
 
     def test_goss_herdr_entries_come_from_mappings(self) -> None:
         legacy = """
@@ -689,6 +708,39 @@ class RepositoryPolicyTests(unittest.TestCase):
         """
         with self.assertRaises(AssertionError):
             self._assert_legacy_herdr(*self._goss_sections(stale_hc))
+        echoed = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "show hc":
+            exit-status: 0
+            exec: "echo /usr/local/bin/hc --version"
+          "skipped":
+            exit-status: 0
+            skip: true
+            exec: "/usr/local/bin/hc --version"
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(echoed))
+        mentioned = """
+        file:
+          /usr/local/bin/herdr:
+            exists: true
+            filetype: file
+        command:
+          "/usr/local/bin/herdr --version < /dev/null":
+            exit-status: 0
+          "absent":
+            exit-status: 0
+            exec: "test ! -e /usr/local/bin/herdr"
+        """
+        self._assert_legacy_herdr(*self._goss_sections(mentioned))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
