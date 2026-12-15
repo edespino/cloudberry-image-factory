@@ -277,6 +277,31 @@ build {
     script = "../../../../common/scripts/system_add_1password_cli.sh"
   }
 
+  # OpenVPN, GitLab glab 1.140.0, and vpnctl.
+  # glab's deb name is chosen from dpkg architecture inside system_add_glab.sh.
+  # Vault pointers are host files, not part of this image.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_openvpn.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_glab.sh"
+  }
+
+  provisioner "file" {
+    source      = "../../../../common/scripts/vpnctl"
+    destination = "/tmp/vpnctl"
+  }
+
+  provisioner "file" {
+    source      = "../../../../common/scripts/vpnctl-inner.sh"
+    destination = "/tmp/vpnctl-inner.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_vpnctl.sh"
+  }
+
   provisioner "shell" {
     script = "../../../../common/scripts/system_add_direnv.sh"
   }
