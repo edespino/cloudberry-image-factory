@@ -338,6 +338,8 @@ class RepositoryPolicyTests(unittest.TestCase):
                     i += 1
                 continue
             if text.startswith("/*", i):
+                # Keep a space so provisioner/* note */shell stays two tokens.
+                out.append(" ")
                 end = text.find("*/", i + 2)
                 i = len(text) if end < 0 else end + 2
                 continue
@@ -502,9 +504,50 @@ class RepositoryPolicyTests(unittest.TestCase):
             self.fail(f"goss command cannot be parsed: {command}")
             return []
 
-    def _invokes(self, command: str, path: str) -> bool:
-        argv = self._command_argv(command)
-        return bool(argv) and argv[0] == path
+    def _shell_segments(self, command: str) -> list[str]:
+        parts: list[str] = []
+        buf: list[str] = []
+        quote = ""
+        i = 0
+        while i < len(command):
+            ch = command[i]
+            if quote:
+                buf.append(ch)
+                if ch == "\\" and quote == '"' and i + 1 < len(command):
+                    buf.append(command[i + 1])
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+                i += 1
+                continue
+            if ch in "\"'":
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if command.startswith("&&", i) or command.startswith("||", i):
+                parts.append("".join(buf))
+                buf = []
+                i += 2
+                continue
+            if ch in ";\n|&":
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        parts.append("".join(buf))
+        return [part.strip() for part in parts if part.strip()]
+
+    def _invocations(self, command: str) -> list[list[str]]:
+        found = []
+        for segment in self._shell_segments(command):
+            argv = self._command_argv(segment)
+            if argv:
+                found.append(argv)
+        return found
 
     def _assert_version(
         self,
@@ -517,20 +560,23 @@ class RepositoryPolicyTests(unittest.TestCase):
             if isinstance(body, dict) and body.get("skip") is True:
                 continue
             rows.append(self._effective_command(key, body))
-        versions = [
-            command
-            for command, status in rows
-            if status == 0
-            and self._invokes(command, binary)
-            and "--version" in self._command_argv(command)[1:]
-        ]
+        versions = []
+        for command, status in rows:
+            if status != 0:
+                continue
+            for argv in self._invocations(command):
+                if argv[0] == binary and "--version" in argv[1:]:
+                    versions.append(command)
+                    break
         self.assertTrue(versions, f"missing {binary} --version")
         for command, _status in rows:
-            for path in rejected:
-                self.assertFalse(
-                    self._invokes(command, path),
-                    f"{command} runs {path}",
-                )
+            for argv in self._invocations(command):
+                for path in rejected:
+                    self.assertNotEqual(
+                        argv[0],
+                        path,
+                        f"{command} runs {path}",
+                    )
 
     def _assert_core_herdr(self, files: dict, commands: dict) -> None:
         core = "/usr/local/bin/herdr-core"
@@ -649,6 +695,18 @@ class RepositoryPolicyTests(unittest.TestCase):
             self._shell_script_basenames(unquoted),
             ["system_add_herdr.sh", "system_add_herdr_core.sh"],
         )
+        commented_label = """
+        provisioner/* note */shell {
+          script = "../../../../common/scripts/system_add_herdr.sh"
+        }
+        provisioner "shell" {
+          script = "../../../../common/scripts/system_add_herdr_core.sh"
+        }
+        """
+        self.assertEqual(
+            self._shell_script_basenames(commented_label),
+            ["system_add_herdr.sh", "system_add_herdr_core.sh"],
+        )
 
     def test_goss_herdr_entries_come_from_mappings(self) -> None:
         legacy = """
@@ -741,6 +799,33 @@ class RepositoryPolicyTests(unittest.TestCase):
             exec: "test ! -e /usr/local/bin/herdr"
         """
         self._assert_legacy_herdr(*self._goss_sections(mentioned))
+        split_version = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "not a version":
+            exit-status: 0
+            exec: "/usr/local/bin/hc --help < /dev/null && echo --version"
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(split_version))
+        chained_other = """
+        file:
+          /usr/local/bin/herdr:
+            exists: true
+            filetype: file
+        command:
+          "/usr/local/bin/herdr --version < /dev/null && /usr/local/bin/hc --version":
+            exit-status: 0
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_legacy_herdr(*self._goss_sections(chained_other))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
