@@ -504,50 +504,17 @@ class RepositoryPolicyTests(unittest.TestCase):
             self.fail(f"goss command cannot be parsed: {command}")
             return []
 
-    def _shell_segments(self, command: str) -> list[str]:
-        parts: list[str] = []
-        buf: list[str] = []
-        quote = ""
-        i = 0
-        while i < len(command):
-            ch = command[i]
-            if quote:
-                buf.append(ch)
-                if ch == "\\" and quote == '"' and i + 1 < len(command):
-                    buf.append(command[i + 1])
-                    i += 2
-                    continue
-                if ch == quote:
-                    quote = ""
-                i += 1
-                continue
-            if ch in "\"'":
-                quote = ch
-                buf.append(ch)
-                i += 1
-                continue
-            if command.startswith("&&", i) or command.startswith("||", i):
-                parts.append("".join(buf))
-                buf = []
-                i += 2
-                continue
-            if ch in ";\n|&":
-                parts.append("".join(buf))
-                buf = []
-                i += 1
-                continue
-            buf.append(ch)
-            i += 1
-        parts.append("".join(buf))
-        return [part.strip() for part in parts if part.strip()]
+    def _standalone_argv(self, command: str) -> list[str] | None:
+        # One command. Separators, comments, and short-circuit chains do not run
+        # as a version check. The images use "< /dev/null" and nothing else.
+        if re.search(r"&&|\|\||[|;&#\n]", command):
+            return None
+        return self._command_argv(command.strip())
 
-    def _invocations(self, command: str) -> list[list[str]]:
-        found = []
-        for segment in self._shell_segments(command):
-            argv = self._command_argv(segment)
-            if argv:
-                found.append(argv)
-        return found
+    def _is_version_argv(self, argv: list[str], binary: str) -> bool:
+        if not argv or argv[0] != binary:
+            return False
+        return argv[1:] in (["--version"], ["--version", "<", "/dev/null"])
 
     def _assert_version(
         self,
@@ -562,21 +529,16 @@ class RepositoryPolicyTests(unittest.TestCase):
             rows.append(self._effective_command(key, body))
         versions = []
         for command, status in rows:
-            if status != 0:
+            argv = self._standalone_argv(command)
+            if argv is None:
                 continue
-            for argv in self._invocations(command):
-                if argv[0] == binary and "--version" in argv[1:]:
-                    versions.append(command)
-                    break
+            if status == 0 and self._is_version_argv(argv, binary):
+                versions.append(command)
         self.assertTrue(versions, f"missing {binary} --version")
         for command, _status in rows:
-            for argv in self._invocations(command):
-                for path in rejected:
-                    self.assertNotEqual(
-                        argv[0],
-                        path,
-                        f"{command} runs {path}",
-                    )
+            argv = self._standalone_argv(command)
+            if argv and argv[0] in rejected:
+                self.fail(f"{command} runs {argv[0]}")
 
     def _assert_core_herdr(self, files: dict, commands: dict) -> None:
         core = "/usr/local/bin/herdr-core"
@@ -826,6 +788,25 @@ class RepositoryPolicyTests(unittest.TestCase):
         """
         with self.assertRaises(AssertionError):
             self._assert_legacy_herdr(*self._goss_sections(chained_other))
+        commented = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "commented version":
+            exit-status: 0
+            exec: "true && /usr/local/bin/hc --help # --version"
+          "short circuit":
+            exit-status: 0
+            exec: "false && /usr/local/bin/hc --version || true"
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(commented))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
