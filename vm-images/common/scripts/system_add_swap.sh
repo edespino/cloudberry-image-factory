@@ -156,7 +156,8 @@ show_swap_status() {
     free -h
     echo ""
     echo "Swap settings:"
-    sysctl vm.swappiness vm.vfs_cache_pressure
+    # Debian keeps sysctl in /usr/sbin, which is off the unprivileged PATH.
+    sudo sysctl vm.swappiness vm.vfs_cache_pressure
 }
 
 # Main execution
