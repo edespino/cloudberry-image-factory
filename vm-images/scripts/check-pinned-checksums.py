@@ -35,7 +35,7 @@ UNAME_CASE = re.compile(
 ANY_CASE = re.compile(r"^[ \t]*case[ \t]")
 ARM_HEADER = re.compile(r"^[ \t]*(\*|[A-Za-z0-9_|-]+)\)(.*)$")
 ASSIGNMENT = re.compile(
-    r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=(["'])([^"']*)\2[ \t]*$"""
+    r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s#"'\\]*))[ \t]*(?:\#.*)?$"""
 )
 PIN_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)_(SHA256|SHA512)\Z")
 VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -219,6 +219,18 @@ def _resolve(value: str, env: dict[str, str], stack: frozenset[str] = frozenset(
     return VAR_REF.sub(replace, value)
 
 
+def _assignment_value(match: re.Match[str]) -> str:
+    for part in match.group(2, 3, 4):
+        if part is not None:
+            return part
+    return ""
+
+
+def _is_shell_expansion(value: str) -> bool:
+    """A command or variable expansion is not a stored literal pin."""
+    return value.startswith("$") or "$(" in value or "${" in value
+
+
 def _is_https(url: str) -> bool:
     if any(marker in url for marker in ("$", " ", "\n", "\r")):
         return False
@@ -268,7 +280,7 @@ def _pins_in_script(script_path: Path, relative: str, arch: str) -> list[Pin]:
         match = ASSIGNMENT.match(line)
         if match is None:
             continue
-        name, _quote, value = match.group(1), match.group(2), match.group(3)
+        name, value = match.group(1), _assignment_value(match)
         env[name] = value
         literals.append((name, value))
 
@@ -276,13 +288,11 @@ def _pins_in_script(script_path: Path, relative: str, arch: str) -> list[Pin]:
     seen: dict[str, str] = {}
     for name, value in literals:
         parsed = PIN_NAME.fullmatch(name)
-        if parsed is None:
-            continue
-        if re.fullmatch(r"[0-9A-Fa-f]+", value) is None:
+        if parsed is None or _is_shell_expansion(value):
             continue
         algo = parsed.group(2).lower()
         width = 64 if algo == "sha256" else 128
-        if value != value.lower() or len(value) != width:
+        if re.fullmatch(rf"[0-9a-f]{{{width}}}", value) is None:
             raise PinError(f"{name} is not {width} lowercase hex characters")
         if name in seen:
             if seen[name] != value:

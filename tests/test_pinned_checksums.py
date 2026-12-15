@@ -228,6 +228,79 @@ class PinnedChecksumTests(unittest.TestCase):
         self.assertEqual([pin.label for pin in pins], ["PIN_SHA256"])
         self.assertEqual(pins[0].url, "https://example.com/pin")
 
+    def test_unquoted_and_trailing_comment_pins_are_checked(self) -> None:
+        forms = (
+            f'PIN_SHA256={HEX64_A}\nPIN_URL=https://example.com/pin\n',
+            f'PIN_SHA256="{HEX64_A}" # pinned file\n'
+            'PIN_URL="https://example.com/pin" # source\n',
+            f"PIN_SHA256='{HEX64_A}' # pinned file\n"
+            "PIN_URL='https://example.com/pin'\n",
+        )
+        for index, script in enumerate(forms):
+            hcl = self._hcl(
+                f"form{index}",
+                'provisioner "shell" {\n  script = "scripts/pin.sh"\n}\n',
+                {"scripts/pin.sh": script},
+            )
+            seen: list[str] = []
+
+            def fetch(url: str, _algo: str, seen: list[str] = seen) -> str:
+                seen.append(url)
+                return HEX64_B
+
+            code, stdout, _stderr = self._run(hcl, fetch)
+            self.assertEqual(seen, ["https://example.com/pin"])
+            self.assertEqual(code, 1)
+            self.assertIn("pinned checksum mismatch: PIN_SHA256", stdout)
+
+    def test_malformed_literal_pin_fails_before_fetch(self) -> None:
+        forms = (
+            f'PIN_SHA256="{HEX64_A[:-1]}g"\nPIN_URL="https://example.com/pin"\n',
+            f'PIN_SHA256={HEX64_A[:-1]}g # typo\nPIN_URL="https://example.com/pin"\n',
+            f'PIN_SHA256="{HEX64_A.upper()}"\nPIN_URL="https://example.com/pin"\n',
+            'PIN_SHA256=""\nPIN_URL="https://example.com/pin"\n',
+        )
+        for index, script in enumerate(forms):
+            hcl = self._hcl(
+                f"bad{index}",
+                'provisioner "shell" {\n  script = "scripts/pin.sh"\n}\n',
+                {"scripts/pin.sh": script},
+            )
+            called = False
+
+            def fetch(url: str, _algo: str) -> str:
+                nonlocal called
+                called = True
+                return HEX64_A
+
+            code, _stdout, stderr = self._run(hcl, fetch)
+            self.assertFalse(called)
+            self.assertEqual(code, 1)
+            self.assertIn("PIN_SHA256 is not 64 lowercase hex characters", stderr)
+
+    def test_command_substitution_is_not_a_stored_pin(self) -> None:
+        hcl = self._hcl(
+            "ubuntu26",
+            'provisioner "shell" {\n  script = "scripts/pin.sh"\n}\n',
+            {
+                "scripts/pin.sh": (
+                    'PIN_SHA256="$(compute_digest pin.bin)"\n'
+                    'PIN_URL="https://example.com/pin"\n'
+                )
+            },
+        )
+        called = False
+
+        def fetch(url: str, _algo: str) -> str:
+            nonlocal called
+            called = True
+            return HEX64_A
+
+        code, stdout, _stderr = self._run(hcl, fetch)
+        self.assertFalse(called)
+        self.assertEqual(code, 0)
+        self.assertIn("pinned checksums: none", stdout)
+
     def test_missing_or_ambiguous_url_fails_closed(self) -> None:
         missing = self._hcl(
             "ubuntu26",
