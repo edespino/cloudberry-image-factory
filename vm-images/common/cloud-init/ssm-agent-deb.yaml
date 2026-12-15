@@ -1,0 +1,26 @@
+#cloud-config
+# Debian cloud AMIs ship without the SSM agent. Builders are reached only
+# through Session Manager, so the matching deb is installed and started at
+# first boot, before Packer connects. The package comes over HTTPS from
+# AWS's regional bucket (through the NAT gateway). The service stays
+# enabled in the captured image, so test and launched instances register too.
+runcmd:
+  - - sh
+    - -c
+    - |
+      case "$(uname -m)" in
+        x86_64) url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/debian_amd64/amazon-ssm-agent.deb" ;;
+        aarch64|arm64) url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/debian_arm64/amazon-ssm-agent.deb" ;;
+        *) echo "unsupported arch $(uname -m)"; exit 1 ;;
+      esac
+      for attempt in 1 2 3 4 5; do
+        if curl -fsSL -o /tmp/amazon-ssm-agent.deb "$url" \
+          && dpkg -i /tmp/amazon-ssm-agent.deb \
+          && systemctl enable --now amazon-ssm-agent; then
+          exit 0
+        fi
+        apt-get update -y || true
+        apt-get install -f -y || true
+        sleep 10
+      done
+      exit 1

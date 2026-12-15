@@ -181,7 +181,7 @@ To add a new test for gpadmin's Git configuration:
 ## Platforms Using These Common Tests
 
 **Current build targets** (`vm-images/aws/<family>/build/<os>/`):
-- cloudberry: rocky9, rocky10
+- cloudberry: rocky9, rocky10, rocky10-arm64, debian13, debian13-arm64
 - synxdb-cloud: al2023, rocky9, rocky10, ubuntu24
 - agentic: ubuntu26, ubuntu26-arm64, ubuntu26-gpu
 - partner-workstation: rocky9

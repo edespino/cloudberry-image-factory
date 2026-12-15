@@ -5,13 +5,18 @@
 # installed and started at first boot, before Packer connects. The package
 # comes over HTTPS from AWS's regional bucket (through the NAT gateway). The
 # service stays enabled in the captured image, so test and launched instances
-# register too. x86_64 only: every Rocky target here is x86_64.
+# register too. The RPM path follows the builder architecture.
 runcmd:
   - - sh
     - -c
     - |
+      case "$(uname -m)" in
+        x86_64) url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_amd64/amazon-ssm-agent.rpm" ;;
+        aarch64|arm64) url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_arm64/amazon-ssm-agent.rpm" ;;
+        *) echo "unsupported arch $(uname -m)"; exit 1 ;;
+      esac
       for attempt in 1 2 3 4 5; do
-        if dnf install -y https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_amd64/amazon-ssm-agent.rpm; then
+        if dnf install -y "$url"; then
           systemctl enable --now amazon-ssm-agent && exit 0
         fi
         sleep 10
