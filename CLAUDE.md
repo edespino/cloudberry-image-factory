@@ -101,7 +101,7 @@ snapshots. `--keep-failed-ami` (or `KEEP_FAILED_AMI=1`) keeps it tagged
 `-FAILED` instead, and an `--existing-ami` under test is only ever tagged,
 never deregistered. All builds are private-only (never publicly shared).
 
-Before a build creates any AWS resource, `check-pinned-checksums.py` checks stored sha256 and sha512 pins in the shell provisioners this target's `main.pkr.hcl` runs, and only the CPU architecture that image builds. A mismatch stops the build. A checksum that the provisioner downloads at install time is not a stored pin and is not preflighted. `--existing-ami` skips the check.
+Before a build creates any AWS resource, `check-pinned-checksums.py` checks stored sha256 and sha512 pins in the shell provisioners this target's `main.pkr.hcl` runs, and only the CPU architecture that image builds. A literal pin may be quoted or unquoted and may have a trailing comment. A stored pin whose value is not the lowercase digest of the right width fails the preflight. A mismatch stops the build. A checksum that the provisioner downloads at install time is not a stored pin and is not preflighted. `--existing-ami` skips the check.
 
 The harness reads the account from the credentials and runs only in Synx
 Engineering (`260369602265`). The account has no default VPC: builds need an
