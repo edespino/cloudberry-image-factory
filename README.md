@@ -75,8 +75,9 @@ cloudberry-image-factory/
 ├── infra/
 │   └── engineering-ami-build.cfn.yaml # Build VPC (Purpose=ami-build) in Synx Engineering
 ├── vm-images/
-│   ├── scripts/                 # Harness trio, shared by every family
+│   ├── scripts/                 # Build scripts, shared by every family
 │   │   ├── packer-build-and-test.sh
+│   │   ├── check-pinned-checksums.py
 │   │   ├── private-runtime-key.py
 │   │   └── validate-ami-metadata.py
 │   ├── common/

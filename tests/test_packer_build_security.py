@@ -417,6 +417,46 @@ exec {self._real(command)} "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self._aws_calls(), [])
 
+    def test_pinned_checksum_mismatch_stops_before_aws(self) -> None:
+        scripts = self.target / "scripts"
+        scripts.mkdir()
+        (scripts / "pin.sh").write_text(
+            "PIN_SHA256="
+            '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+            'PIN_URL="https://127.0.0.1:1/pin.bin"\n'
+        )
+        (self.target / "main.pkr.hcl").write_text(
+            'provisioner "shell" {\n'
+            '  script = "scripts/pin.sh"\n'
+            "}\n"
+        )
+
+        result = self._run()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self._aws_calls(), [])
+        self.assertIn("pinned checksum", result.stdout + result.stderr)
+
+    def test_existing_ami_skips_pinned_checksums(self) -> None:
+        scripts = self.target / "scripts"
+        scripts.mkdir()
+        (scripts / "pin.sh").write_text(
+            "PIN_SHA256="
+            '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+            'PIN_URL="https://127.0.0.1:1/pin.bin"\n'
+        )
+        (self.target / "main.pkr.hcl").write_text(
+            'provisioner "shell" {\n'
+            '  script = "scripts/pin.sh"\n'
+            "}\n"
+        )
+
+        result = self._run("--existing-ami", "ami-0123456789abcdef0")
+
+        self.assertNotIn("Checking pinned checksums", result.stdout)
+        self.assertNotIn("pinned checksum fetch failed", result.stderr)
+        self.assertNotEqual(self._aws_calls(), [])
+
     def test_key_pipeline_and_first_post_create_failures_delete_once(self) -> None:
         cases = (
             {"FAKE_CREATE_KEY_FAILURE": "1"},
