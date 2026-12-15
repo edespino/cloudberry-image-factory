@@ -30,7 +30,32 @@ echo "Detected architecture: ${ARCH} (target ${TARGET})"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-curl -fsSL "https://releases.herdr.dev/core/latest.json" -o "$TMP/manifest.json"
+# A 200 from the URL itself. curl -L is not used, so a redirect cannot
+# leave https://releases.herdr.dev/core/.
+fetch_release() {
+  local url=$1 dest=$2 code
+  case "$url" in
+    https://releases.herdr.dev/core/*) ;;
+    *) echo "ERROR: refusing url outside https://releases.herdr.dev/core/"; exit 1 ;;
+  esac
+  case "$url" in
+    *..*|*'@'*|*' '*|*$'\n'*|*$'\r'*)
+      echo "ERROR: refusing url outside https://releases.herdr.dev/core/"
+      exit 1
+      ;;
+  esac
+  code=$(curl --proto '=https' --proto-redir '=https' --max-redirs 0 \
+    -sS -o "$dest" -w '%{http_code}' "$url") || {
+    echo "ERROR: download failed for ${url}"
+    exit 1
+  }
+  if [ "$code" != "200" ]; then
+    echo "ERROR: ${url} returned HTTP ${code}"
+    exit 1
+  fi
+}
+
+fetch_release "https://releases.herdr.dev/core/latest.json" "$TMP/manifest.json"
 
 if ! python3 - "$TMP/manifest.json" "$TARGET" >"$TMP/fields" <<'PY'
 import json
@@ -94,13 +119,36 @@ fi
 
 echo "herdr-core version: ${VERSION}"
 echo "Downloading: ${URL}"
-curl -fsSL -o "$TMP/hc.tar.gz" "$URL"
+fetch_release "$URL" "$TMP/hc.tar.gz"
 echo "${WANT}  $TMP/hc.tar.gz" | sha256sum -c -
 
-# The published archive has a top-level member named herdr-core.
-tar -xzf "$TMP/hc.tar.gz" -C "$TMP" herdr-core
-if [ ! -f "$TMP/herdr-core" ] || [ -L "$TMP/herdr-core" ]; then
-  echo "ERROR: archive member herdr-core is not a regular file"
+# The published archive also contains LICENSE and THIRD-PARTY-NOTICES.
+# Copy herdr-core's bytes into a new file. A link member is not installed.
+if ! python3 - "$TMP/hc.tar.gz" "$TMP/herdr-core" <<'PY'
+import sys
+import tarfile
+
+archive, dest = sys.argv[1], sys.argv[2]
+with tarfile.open(archive, "r:gz") as handle:
+    chosen = [
+        member for member in handle.getmembers() if member.name == "herdr-core"
+    ]
+    if len(chosen) != 1:
+        sys.exit("ERROR: archive must contain one member named herdr-core")
+    member = chosen[0]
+    if not member.isreg() or member.issym() or member.islnk():
+        sys.exit("ERROR: herdr-core must be a regular file")
+    source = handle.extractfile(member)
+    if source is None:
+        sys.exit("ERROR: archive member herdr-core has no content")
+    data = source.read()
+if not data:
+    sys.exit("ERROR: archive member herdr-core is empty")
+with open(dest, "wb") as out:
+    out.write(data)
+PY
+then
+  echo "ERROR: failed to unpack herdr-core"
   exit 1
 fi
 
