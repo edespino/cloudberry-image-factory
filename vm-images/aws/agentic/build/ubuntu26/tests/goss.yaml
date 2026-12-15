@@ -322,11 +322,15 @@ file:
     mode: "0755"
     filetype: file
 
-  # herdr agent multiplexer
-  /usr/local/bin/herdr:
+  # herdr-core (hc), system-wide
+  /usr/local/bin/herdr-core:
     exists: true
     mode: "0755"
     filetype: file
+  /usr/local/bin/hc:
+    exists: true
+    filetype: symlink
+    linked-to: herdr-core
 
   # hwatch
   /usr/local/bin/hwatch:
@@ -597,8 +601,8 @@ command:
     exit-status: 0
     timeout: 30000
 
-  # herdr version check (runs system-wide from /usr/local/bin)
-  "/usr/local/bin/herdr --version < /dev/null":
+  # herdr-core version check (runs system-wide from /usr/local/bin)
+  "/usr/local/bin/hc --version < /dev/null":
     exit-status: 0
     timeout: 10000
 

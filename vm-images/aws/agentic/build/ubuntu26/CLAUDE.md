@@ -1,6 +1,6 @@
 # agentic/ubuntu26 - Claude AI Context
 
-Standalone AI-tooling AMI on Ubuntu 26.04 (`ubuntu-resolute`) (`vm-images/aws/agentic/build/ubuntu26/`). This is the first `agentic`-family target and, unlike future agentic targets, it builds directly from the stock Ubuntu 26.04 minimal AMI rather than chaining from another family's tested image. Ships the full AI agent toolchain (Claude CLI, ai-toolchain, omnigent, herdr, beads) in addition to the same Kubernetes/cloud tooling as the `synxdb-cloud` operations images.
+Standalone AI-tooling AMI on Ubuntu 26.04 (`ubuntu-resolute`) (`vm-images/aws/agentic/build/ubuntu26/`). This is the first `agentic`-family target and, unlike future agentic targets, it builds directly from the stock Ubuntu 26.04 minimal AMI rather than chaining from another family's tested image. Ships the full AI agent toolchain (Claude CLI, ai-toolchain, omnigent, herdr-core, beads) in addition to the same Kubernetes/cloud tooling as the `synxdb-cloud` operations images.
 
 ## Standalone Exception
 
@@ -36,15 +36,16 @@ enforces this boundary. On this target:
 - `system_add_omnigent.sh` (DB_USERNAME=ubuntu) - Omnigent
 - `system_add_claude.sh` x2 (gpadmin, cbadmin) - standalone Claude CLI install
   for the two DB admin users; `ubuntu` gets Claude via the ai-toolchain above
-- `system_add_herdr.sh` - agent multiplexer, installs system-wide
-  (`/usr/local/bin/herdr`), not per-user
+- `system_add_herdr_core.sh` - herdr-core, installs system-wide
+  (`/usr/local/bin/herdr-core` and symlink `/usr/local/bin/hc`), not per-user.
+  `ubuntu26-arm64` still runs `system_add_herdr.sh` (`/usr/local/bin/herdr`)
 - `system_add_beads.sh` - beads/`bd`
 - `system_configure_claude.sh` x3 (gpadmin, cbadmin, ubuntu) - Claude Code
   settings
 - Goss coverage: `tests/goss.yaml` must assert every executable the
   ai-toolchain installer verifies at `/home/ubuntu/<suffix>` (see
   `system_add_ai_toolchain.sh`'s verification loop), plus
-  `/usr/local/bin/herdr`
+  `/usr/local/bin/herdr-core` and `/usr/local/bin/hc`
 
 ## Provisioner Order (main.pkr.hcl)
 
@@ -71,7 +72,7 @@ enforces this boundary. On this target:
 20. `system_add_claude.sh` x2 - gpadmin, cbadmin
 21. `system_add_gitleaks.sh`
 22. `system_add_cloudsmith_cli.sh`
-23. Tooling: autoenv, git-profiles, zellij, herdr, hwatch, dysk, zoxide, golang, dolt, beads, bun
+23. Tooling: autoenv, git-profiles, zellij, herdr-core, hwatch, dysk, zoxide, golang, dolt, beads, bun
 24. `system_configure_ssh_agent_tmux.sh`
 25. `system_configure_claude.sh` x3 - gpadmin, cbadmin, ubuntu
 26. `system_add_goss.sh` - Must be near end
@@ -116,7 +117,7 @@ rebuild from a stock OS AMI:
    `us-west-2`, instead of a `source_ami_filter` against a public
    marketplace AMI.
 3. Layer only the AI-tooling provisioners on top (ai-toolchain, omnigent,
-   claude, herdr, beads, configure-claude) — the base family's provisioners
+   claude, herdr-core, beads, configure-claude): the base family's provisioners
    already cover OS setup, users, and cloud/dev tooling.
 4. Keep the AI-tooling boundary: only `agentic` templates may reference the
    AI scripts listed above.

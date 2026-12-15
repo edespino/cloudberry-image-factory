@@ -298,9 +298,57 @@ class RepositoryPolicyTests(unittest.TestCase):
                 path = f"/home/ubuntu/{suffix}"
                 with self.subTest(target=target, executable=path):
                     self.assertIn(path, goss)
-            # herdr installs system-wide via its own provisioner
-            with self.subTest(target=target, executable="herdr"):
-                self.assertIn("/usr/local/bin/herdr", goss)
+            # herdr installs system-wide. The provisioner path decides which
+            # binary goss must name. A comment that only mentions the script
+            # does not count. A chained target with neither provisioner
+            # follows base_os.
+            kind = self._herdr_install_kind(goss_file.parents[1])
+            with self.subTest(target=target, executable="herdr", kind=kind):
+                if kind == "core":
+                    self.assertIn("/usr/local/bin/herdr-core:", goss)
+                    self.assertIn("/usr/local/bin/hc:", goss)
+                    self.assertIn(
+                        '"/usr/local/bin/hc --version < /dev/null"', goss
+                    )
+                    self.assertNotIn("/usr/local/bin/herdr:", goss)
+                    self.assertNotIn('"/usr/local/bin/herdr --version', goss)
+                else:
+                    self.assertIn("/usr/local/bin/herdr:", goss)
+                    self.assertIn(
+                        '"/usr/local/bin/herdr --version < /dev/null"', goss
+                    )
+                    self.assertNotIn("/usr/local/bin/herdr-core", goss)
+                    self.assertNotIn("/usr/local/bin/hc:", goss)
+
+    def _herdr_install_kind(self, target_dir: Path, seen: set[Path] | None = None) -> str:
+        if seen is None:
+            seen = set()
+        if target_dir in seen:
+            self.fail(f"herdr base_os cycle at {target_dir}")
+        seen.add(target_dir)
+        packer = (target_dir / "main.pkr.hcl").read_text()
+        core = 'script = "../../../../common/scripts/system_add_herdr_core.sh"'
+        legacy = 'script = "../../../../common/scripts/system_add_herdr.sh"'
+        has_core = core in packer
+        has_legacy = legacy in packer
+        if has_core and has_legacy:
+            self.fail(f"{target_dir.name} references both herdr installers")
+        if has_core:
+            return "core"
+        if has_legacy:
+            return "legacy"
+        match = re.search(
+            r'variable "base_os" \{\s*type\s*=\s*string\s*default\s*=\s*"([^"]+)"',
+            packer,
+        )
+        if match is None:
+            self.fail(
+                f"{target_dir.name} installs neither herdr binary and has no base_os"
+            )
+        base = target_dir.parent / match.group(1)
+        if not (base / "main.pkr.hcl").is_file():
+            self.fail(f"{target_dir.name} base_os {match.group(1)} has no template")
+        return self._herdr_install_kind(base, seen)
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
@@ -308,6 +356,7 @@ class RepositoryPolicyTests(unittest.TestCase):
             "system_add_opencode.sh", "system_add_omnigent.sh",
             "system_add_pi.sh", "system_add_gastown.sh",
             "system_add_beads.sh", "system_add_herdr.sh",
+            "system_add_herdr_core.sh",
             "system_add_ai_toolchain.sh",
         ]
         templates = sorted(REPOSITORY.glob("vm-images/aws/*/build/*/main.pkr.hcl"))
