@@ -18,7 +18,7 @@ Builds are started locally with `vm-images/scripts/packer-build-and-test.sh` and
 │  ┌─────────────────┐  ┌──────────────────┐  ┌────────────────────────┐ │
 │  │  Common Scripts │  │  Family/OS       │  │  GitHub Actions        │ │
 │  │  (60 scripts)   │  │  Build Configs   │  │  validate.yml          │ │
-│  │                 │  │  (10 targets, 4  │  │  - unit tests          │ │
+│  │                 │  │  (13 targets, 4  │  │  - unit tests          │ │
 │  │                 │  │   families)      │  │  - packer validate     │ │
 │  └─────────────────┘  └──────────────────┘  │  (no AWS access)       │ │
 │                                             └────────────────────────┘ │
@@ -85,7 +85,10 @@ cloudberry-image-factory/
 │   └── aws/
 │       ├── cloudberry/build/
 │       │   ├── rocky9/           # Rocky Linux 9 build
-│       │   └── rocky10/          # Rocky Linux 10 build
+│       │   ├── rocky10/          # Rocky Linux 10 build (x86_64)
+│       │   ├── rocky10-arm64/    # Rocky Linux 10 build (arm64)
+│       │   ├── debian13/         # Debian 13 build (x86_64)
+│       │   └── debian13-arm64/   # Debian 13 build (arm64)
 │       ├── synxdb-cloud/build/
 │       │   ├── al2023/           # SynxDB Cloud on Amazon Linux 2023
 │       │   ├── rocky9/           # SynxDB Cloud on Rocky Linux 9
@@ -111,7 +114,10 @@ cloudberry-image-factory/
 | Family | OS Target | Package Manager | Notes |
 |--------|-----------|-----------------|-------|
 | **cloudberry** | rocky9 | RPM (dnf) | Full-featured, primary target |
-| **cloudberry** | rocky10 | RPM (dnf) | Latest Rocky release |
+| **cloudberry** | rocky10 | RPM (dnf) | Rocky Linux 10, x86_64 |
+| **cloudberry** | rocky10-arm64 | RPM (dnf) | Rocky Linux 10, arm64 |
+| **cloudberry** | debian13 | APT | Debian 13, x86_64 |
+| **cloudberry** | debian13-arm64 | APT | Debian 13, arm64 |
 | **synxdb-cloud** | al2023 | RPM (dnf) | SynxDB Cloud operations image |
 | **synxdb-cloud** | rocky9 | RPM (dnf) | SynxDB Cloud operations image |
 | **synxdb-cloud** | rocky10 | RPM (dnf) | SynxDB Cloud developer workstation image |
@@ -138,7 +144,7 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 ## Development Stack
 
 ### Languages & Runtimes
-- **Go**: Latest stable release (rocky9, rocky10)
+- **Go**: Latest stable release (rocky9, rocky10, rocky10-arm64, debian13, debian13-arm64)
 - **Java**: OpenJDK 8/11 (rocky9)
 - **Python**: System default (version varies by OS)
 
@@ -165,7 +171,8 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 - Include user setup, development tools, kernel configs, testing frameworks, MOTD management
 
 **OS-Specific Scripts** (in each build directory)
-- `system_add_cbdb_build_rpm_dependencies.sh` (RPM-based: cloudberry rocky9/rocky10)
+- `system_add_cbdb_build_rpm_dependencies.sh` (RPM-based: cloudberry rocky9/rocky10/rocky10-arm64)
+- `system_add_cbdb_build_deb_dependencies.sh` (APT-based: cloudberry debian13/debian13-arm64)
 - `system_add_synxdb_cloud_dependencies.sh` (synxdb-cloud and agentic targets)
 - `system_set_default_locale.sh` (DEB-based targets)
 - `system_add_docker.sh` or `system_docker_setup.sh` (varies by OS)
@@ -176,8 +183,8 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 
 ### Build Profiles by Family
 
-**cloudberry** (rocky9, rocky10):
-- Full RPM-based toolchain
+**cloudberry** (rocky9, rocky10, rocky10-arm64, debian13, debian13-arm64):
+- Full compile toolchain (RPM on Rocky, APT on Debian)
 - AWS CLI, Go, Java support (varies by version)
 - Starship prompt, kernel tuning
 - SELinux disabled for development

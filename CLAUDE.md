@@ -43,7 +43,7 @@ vm-images/
 │   ├── scripts/                      # Shared provisioners (60 scripts)
 │   └── tests/                        # Shared Goss fragments (gossfile includes)
 └── aws/
-    ├── cloudberry/build/{rocky9,rocky10}/
+    ├── cloudberry/build/{rocky9,rocky10,rocky10-arm64,debian13,debian13-arm64}/
     ├── synxdb-cloud/build/{al2023,rocky9,rocky10,ubuntu24}/
     ├── partner-workstation/build/rocky9/
     └── agentic/build/{ubuntu26,ubuntu26-arm64,ubuntu26-gpu}/
@@ -58,12 +58,15 @@ from the path it is run from: `vm-images/<cloud>/<family>/build/<os>`. There is
 no registry file to update when adding a target — the path *is* the
 configuration.
 
-## Current Platforms (10 targets)
+## Current Platforms (13 targets)
 
 | Family | OS Target | Package Manager | Notes |
 |--------|-----------|-----------------|-------|
 | cloudberry | rocky9 | RPM (dnf) | Full-featured, primary |
-| cloudberry | rocky10 | RPM (dnf) | Latest Rocky |
+| cloudberry | rocky10 | RPM (dnf) | Rocky Linux 10, x86_64 |
+| cloudberry | rocky10-arm64 | RPM (dnf) | Rocky Linux 10, arm64 |
+| cloudberry | debian13 | APT | Debian 13, x86_64 |
+| cloudberry | debian13-arm64 | APT | Debian 13, arm64 |
 | synxdb-cloud | al2023 | RPM (dnf) | SynxDB Cloud ops image |
 | synxdb-cloud | rocky9 | RPM (dnf) | SynxDB Cloud ops image |
 | synxdb-cloud | rocky10 | RPM (dnf) | SynxDB Cloud workstation image |

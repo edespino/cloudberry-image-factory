@@ -266,7 +266,12 @@ class PackerTemplateSecurityTests(unittest.TestCase):
                 )
 
     def test_os_default_users_are_checked_for_baked_keys(self) -> None:
-        defaults = {"ubuntu": "ubuntu", "rocky": "rocky", "al2023": "ec2-user"}
+        defaults = {
+            "ubuntu": "ubuntu",
+            "rocky": "rocky",
+            "al2023": "ec2-user",
+            "debian": "admin",
+        }
         for goss in sorted(REPOSITORY.glob("vm-images/aws/*/build/*/tests/goss.yaml")):
             os_name = goss.parents[1].name
             user = next(value for key, value in defaults.items() if os_name.startswith(key))
@@ -277,10 +282,15 @@ class PackerTemplateSecurityTests(unittest.TestCase):
                 )
 
     def test_sources_without_a_preinstalled_ssm_agent_bootstrap_it(self) -> None:
-        # Rocky Linux AMIs (owner 792107900819) ship without the SSM agent;
-        # Session Manager is the only way in, so their user data installs it.
-        # Canonical (snap) and Amazon Linux AMIs include it.
+        # Rocky Linux AMIs (owner 792107900819) and Debian cloud AMIs
+        # (owner 136693071363) ship without the SSM agent. Session Manager
+        # is the only way in, so their user data installs it. Canonical
+        # (snap) and Amazon Linux AMIs include it.
         agent_included = {"099720109477", "137112412989", "self"}
+        bootstraps = {
+            "792107900819": "../../../../common/cloud-init/ssm-agent-rpm.yaml",
+            "136693071363": "../../../../common/cloud-init/ssm-agent-deb.yaml",
+        }
         for template in sorted(REPOSITORY.glob("vm-images/aws/*/build/*/main.pkr.hcl")):
             content = strip_hcl_comments(template.read_text())
             owners = set(re.findall(r'owners\s*=\s*\["([^"]+)"\]', content))
@@ -288,9 +298,11 @@ class PackerTemplateSecurityTests(unittest.TestCase):
                 self.assertTrue(owners)
                 if owners <= agent_included:
                     continue
-                self.assertEqual(owners, {"792107900819"}, "unknown AMI publisher")
+                self.assertEqual(len(owners), 1, "unknown AMI publisher")
+                owner = next(iter(owners))
+                self.assertIn(owner, bootstraps, "unknown AMI publisher")
                 self.assertIn(
-                    'user_data_file              = "../../../../common/cloud-init/ssm-agent-rpm.yaml"',
+                    f'user_data_file              = "{bootstraps[owner]}"',
                     content,
                 )
                 self.assertTrue(
@@ -311,8 +323,28 @@ class PackerTemplateSecurityTests(unittest.TestCase):
             "https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_amd64/amazon-ssm-agent.rpm",
             script,
         )
+        self.assertIn(
+            "https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_arm64/amazon-ssm-agent.rpm",
+            script,
+        )
         self.assertIn("systemctl enable --now amazon-ssm-agent", script)
         self.assertIn("exit 1", script)
+
+        deb = yaml.safe_load(
+            (REPOSITORY / "vm-images/common/cloud-init/ssm-agent-deb.yaml").read_text()
+        )
+        deb_script = deb["runcmd"][0][-1]
+        self.assertIn(
+            "https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/debian_amd64/amazon-ssm-agent.deb",
+            deb_script,
+        )
+        self.assertIn(
+            "https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/debian_arm64/amazon-ssm-agent.deb",
+            deb_script,
+        )
+        self.assertIn("dpkg -i /tmp/amazon-ssm-agent.deb", deb_script)
+        self.assertIn("systemctl enable --now amazon-ssm-agent", deb_script)
+        self.assertIn("exit 1", deb_script)
 
 if __name__ == "__main__":
     unittest.main()

@@ -165,31 +165,37 @@ class RepositoryPolicyTests(unittest.TestCase):
                     )
 
     def test_rocky10_has_no_nodejs(self) -> None:
-        pkr = (
-            REPOSITORY
-            / "vm-images/aws/cloudberry/build/rocky10/main.pkr.hcl"
-        ).read_text()
-        for consumer in (
-            "system_add_nodejs.sh",
-            "system_add_pi.sh",
-            "system_add_ai_toolchain.sh",
-            "system_add_omnigent.sh",
-        ):
-            with self.subTest(consumer=consumer):
-                self.assertNotIn(consumer, pkr)
+        targets = ("rocky10", "rocky10-arm64", "debian13", "debian13-arm64")
+        for target in targets:
+            pkr = (
+                REPOSITORY
+                / "vm-images/aws/cloudberry/build"
+                / target
+                / "main.pkr.hcl"
+            ).read_text()
+            for consumer in (
+                "system_add_nodejs.sh",
+                "system_add_pi.sh",
+                "system_add_ai_toolchain.sh",
+                "system_add_omnigent.sh",
+            ):
+                with self.subTest(target=target, consumer=consumer):
+                    self.assertNotIn(consumer, pkr)
 
-        goss = (
-            REPOSITORY
-            / "vm-images/aws/cloudberry/build/rocky10/tests/goss.yaml"
-        ).read_text()
-        self.assertNotIn("nodejs:", goss)
-        self.assertNotIn("node --version", goss)
-        # The shared Java home script requires Java 8, which Rocky 10 does not ship.
-        self.assertNotIn(
-            "common/scripts/system_config_java_home.sh", pkr
-        )
-        self.assertIn("system_config_java21_home.sh", pkr)
-        self.assertNotIn("system_add_docker.sh", pkr)
+            goss = (
+                REPOSITORY
+                / "vm-images/aws/cloudberry/build"
+                / target
+                / "tests/goss.yaml"
+            ).read_text()
+            with self.subTest(target=target):
+                self.assertNotIn("nodejs:", goss)
+                self.assertNotIn("node --version", goss)
+                # The shared Java home script requires Java 8, which these
+                # targets do not ship.
+                self.assertNotIn("common/scripts/system_config_java_home.sh", pkr)
+                self.assertIn("system_config_java21_home.sh", pkr)
+                self.assertNotIn("system_add_docker.sh", pkr)
 
     def test_synxdb_cloud_templates_require_no_cloudsmith_variables(self) -> None:
         templates = sorted(
