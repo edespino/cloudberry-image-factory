@@ -298,27 +298,150 @@ class RepositoryPolicyTests(unittest.TestCase):
                 path = f"/home/ubuntu/{suffix}"
                 with self.subTest(target=target, executable=path):
                     self.assertIn(path, goss)
-            # herdr installs system-wide. The provisioner path decides which
-            # binary goss must name. A comment that only mentions the script
-            # does not count. A chained target with neither provisioner
-            # follows base_os.
+            # herdr installs system-wide. Active shell provisioners decide
+            # which binary goss must name. Comments do not count. A chained
+            # target with neither provisioner follows base_os.
             kind = self._herdr_install_kind(goss_file.parents[1])
+            files, commands = self._goss_sections(goss)
             with self.subTest(target=target, executable="herdr", kind=kind):
                 if kind == "core":
-                    self.assertIn("/usr/local/bin/herdr-core:", goss)
-                    self.assertIn("/usr/local/bin/hc:", goss)
-                    self.assertIn(
-                        '"/usr/local/bin/hc --version < /dev/null"', goss
-                    )
-                    self.assertNotIn("/usr/local/bin/herdr:", goss)
-                    self.assertNotIn('"/usr/local/bin/herdr --version', goss)
+                    self._assert_core_herdr(files, commands)
                 else:
-                    self.assertIn("/usr/local/bin/herdr:", goss)
-                    self.assertIn(
-                        '"/usr/local/bin/herdr --version < /dev/null"', goss
-                    )
-                    self.assertNotIn("/usr/local/bin/herdr-core", goss)
-                    self.assertNotIn("/usr/local/bin/hc:", goss)
+                    self._assert_legacy_herdr(files, commands)
+
+    def _hcl_without_comments(self, text: str) -> str:
+        out: list[str] = []
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if ch == '"':
+                out.append(ch)
+                i += 1
+                while i < len(text):
+                    out.append(text[i])
+                    if text[i] == "\\":
+                        i += 1
+                        if i < len(text):
+                            out.append(text[i])
+                    elif text[i] == '"':
+                        i += 1
+                        break
+                    i += 1
+                continue
+            if ch == "#":
+                while i < len(text) and text[i] != "\n":
+                    i += 1
+                continue
+            if text.startswith("//", i):
+                i += 2
+                while i < len(text) and text[i] != "\n":
+                    i += 1
+                continue
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                i = len(text) if end < 0 else end + 2
+                continue
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def _shell_blocks(self, text: str) -> list[str]:
+        code = self._hcl_without_comments(text)
+        blocks: list[str] = []
+        needle = 'provisioner "shell"'
+        start = 0
+        while True:
+            at = code.find(needle, start)
+            if at < 0:
+                return blocks
+            brace = code.find("{", at + len(needle))
+            if brace < 0:
+                self.fail("shell provisioner has no block")
+            depth = 0
+            in_string = False
+            i = brace
+            while i < len(code):
+                ch = code[i]
+                if in_string:
+                    if ch == "\\":
+                        i += 2
+                        continue
+                    if ch == '"':
+                        in_string = False
+                elif ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        blocks.append(code[brace + 1:i])
+                        start = i + 1
+                        break
+                i += 1
+            else:
+                self.fail("shell provisioner block does not close")
+        return blocks
+
+    def _shell_script_basenames(self, text: str) -> list[str]:
+        names: list[str] = []
+        for block in self._shell_blocks(text):
+            names.extend(
+                Path(path).name
+                for path in re.findall(
+                    r'(?m)^\s*script\s*=\s*"([^"]+)"', block
+                )
+            )
+            for body in re.findall(
+                r"(?m)^\s*scripts\s*=\s*\[(.*?)\]", block, re.S
+            ):
+                names.extend(
+                    Path(path).name for path in re.findall(r'"([^"]+)"', body)
+                )
+        return names
+
+    def _base_os_default(self, text: str) -> str | None:
+        code = self._hcl_without_comments(text)
+        block = re.search(r'variable\s+"base_os"\s*\{([^{}]*)\}', code)
+        if block is None:
+            return None
+        default = re.search(r'\bdefault\s*=\s*"([^"]+)"', block.group(1))
+        if default is None:
+            return None
+        return default.group(1)
+
+    def _goss_sections(self, text: str) -> tuple[dict, dict]:
+        import yaml
+
+        doc = yaml.safe_load(text) or {}
+        files = doc.get("file") or {}
+        commands = doc.get("command") or {}
+        if not isinstance(files, dict) or not isinstance(commands, dict):
+            self.fail("goss file or command section is not a mapping")
+        return files, commands
+
+    def _assert_core_herdr(self, files: dict, commands: dict) -> None:
+        core = "/usr/local/bin/herdr-core"
+        link = "/usr/local/bin/hc"
+        version = "/usr/local/bin/hc --version < /dev/null"
+        self.assertEqual(files[core].get("exists"), True)
+        self.assertEqual(files[core].get("filetype"), "file")
+        self.assertEqual(files[link].get("exists"), True)
+        self.assertEqual(files[link].get("filetype"), "symlink")
+        self.assertEqual(files[link].get("linked-to"), "herdr-core")
+        self.assertEqual(commands[version].get("exit-status"), 0)
+        self.assertNotIn("/usr/local/bin/herdr", files)
+        self.assertNotIn("/usr/local/bin/herdr --version < /dev/null", commands)
+
+    def _assert_legacy_herdr(self, files: dict, commands: dict) -> None:
+        binary = "/usr/local/bin/herdr"
+        version = "/usr/local/bin/herdr --version < /dev/null"
+        self.assertEqual(files[binary].get("exists"), True)
+        self.assertEqual(files[binary].get("filetype"), "file")
+        self.assertEqual(commands[version].get("exit-status"), 0)
+        self.assertNotIn("/usr/local/bin/herdr-core", files)
+        self.assertNotIn("/usr/local/bin/hc", files)
+        self.assertNotIn("/usr/local/bin/hc --version < /dev/null", commands)
 
     def _herdr_install_kind(self, target_dir: Path, seen: set[Path] | None = None) -> str:
         if seen is None:
@@ -327,28 +450,86 @@ class RepositoryPolicyTests(unittest.TestCase):
             self.fail(f"herdr base_os cycle at {target_dir}")
         seen.add(target_dir)
         packer = (target_dir / "main.pkr.hcl").read_text()
-        core = 'script = "../../../../common/scripts/system_add_herdr_core.sh"'
-        legacy = 'script = "../../../../common/scripts/system_add_herdr.sh"'
-        has_core = core in packer
-        has_legacy = legacy in packer
+        names = self._shell_script_basenames(packer)
+        has_core = "system_add_herdr_core.sh" in names
+        has_legacy = "system_add_herdr.sh" in names
         if has_core and has_legacy:
             self.fail(f"{target_dir.name} references both herdr installers")
         if has_core:
             return "core"
         if has_legacy:
             return "legacy"
-        match = re.search(
-            r'variable "base_os" \{\s*type\s*=\s*string\s*default\s*=\s*"([^"]+)"',
-            packer,
-        )
-        if match is None:
+        base_os = self._base_os_default(packer)
+        if base_os is None:
             self.fail(
                 f"{target_dir.name} installs neither herdr binary and has no base_os"
             )
-        base = target_dir.parent / match.group(1)
+        base = target_dir.parent / base_os
         if not (base / "main.pkr.hcl").is_file():
-            self.fail(f"{target_dir.name} base_os {match.group(1)} has no template")
+            self.fail(f"{target_dir.name} base_os {base_os} has no template")
         return self._herdr_install_kind(base, seen)
+
+    def test_herdr_installer_scan_ignores_comments_and_reads_scripts(self) -> None:
+        commented = """
+        # provisioner "shell" {
+        #   script = "../../../../common/scripts/system_add_herdr_core.sh"
+        # }
+        provisioner "shell" {
+          script = "../../../../common/scripts/system_add_herdr.sh"
+        }
+        """
+        self.assertEqual(
+            self._shell_script_basenames(commented),
+            ["system_add_herdr.sh"],
+        )
+        listed = """
+        provisioner "shell" {
+          scripts = [
+            "../../../../common/scripts/system_add_herdr_core.sh",
+          ]
+        }
+        // script = "../../../../common/scripts/system_add_herdr.sh"
+        """
+        self.assertEqual(
+            self._shell_script_basenames(listed),
+            ["system_add_herdr_core.sh"],
+        )
+        chained = """
+        variable "base_os" {
+          # default = "ubuntu26"
+          type    = string
+          default = "ubuntu26-arm64"
+        }
+        """
+        self.assertEqual(self._base_os_default(chained), "ubuntu26-arm64")
+
+    def test_goss_herdr_entries_come_from_mappings(self) -> None:
+        legacy = """
+        file:
+          # /usr/local/bin/herdr-core:
+          /usr/local/bin/herdr:
+            exists: true
+            filetype: file
+        command:
+          # "/usr/local/bin/hc --version < /dev/null":
+          "/usr/local/bin/herdr --version < /dev/null":
+            exit-status: 0
+        """
+        self._assert_legacy_herdr(*self._goss_sections(legacy))
+        core = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "/usr/local/bin/hc --version < /dev/null":
+            exit-status: 0
+        """
+        self._assert_core_herdr(*self._goss_sections(core))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
