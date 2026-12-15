@@ -259,6 +259,9 @@ class PinnedChecksumTests(unittest.TestCase):
             f'PIN_SHA256={HEX64_A[:-1]}g # typo\nPIN_URL="https://example.com/pin"\n',
             f'PIN_SHA256="{HEX64_A.upper()}"\nPIN_URL="https://example.com/pin"\n',
             'PIN_SHA256=""\nPIN_URL="https://example.com/pin"\n',
+            f'PIN_SHA256="{HEX64_A}"#pinned\nPIN_URL="https://example.com/pin"\n',
+            "PIN_SHA256='${digest}'\nPIN_URL='https://example.com/pin'\n",
+            f"PIN_SHA256='{HEX64_A}'#pinned\nPIN_URL='https://example.com/pin'\n",
         )
         for index, script in enumerate(forms):
             hcl = self._hcl(
@@ -285,6 +288,29 @@ class PinnedChecksumTests(unittest.TestCase):
             {
                 "scripts/pin.sh": (
                     'PIN_SHA256="$(compute_digest pin.bin)"\n'
+                    'PIN_URL="https://example.com/pin"\n'
+                )
+            },
+        )
+        called = False
+
+        def fetch(url: str, _algo: str) -> str:
+            nonlocal called
+            called = True
+            return HEX64_A
+
+        code, stdout, _stderr = self._run(hcl, fetch)
+        self.assertFalse(called)
+        self.assertEqual(code, 0)
+        self.assertIn("pinned checksums: none", stdout)
+
+    def test_double_quoted_expansion_is_not_a_stored_pin(self) -> None:
+        hcl = self._hcl(
+            "ubuntu26",
+            'provisioner "shell" {\n  script = "scripts/pin.sh"\n}\n',
+            {
+                "scripts/pin.sh": (
+                    'PIN_SHA256="${digest}"\n'
                     'PIN_URL="https://example.com/pin"\n'
                 )
             },

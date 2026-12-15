@@ -34,9 +34,6 @@ UNAME_CASE = re.compile(
 )
 ANY_CASE = re.compile(r"^[ \t]*case[ \t]")
 ARM_HEADER = re.compile(r"^[ \t]*(\*|[A-Za-z0-9_|-]+)\)(.*)$")
-ASSIGNMENT = re.compile(
-    r"""^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s#"'\\]*))[ \t]*(?:\#.*)?$"""
-)
 PIN_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)_(SHA256|SHA512)\Z")
 VAR_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
 QUOTED = re.compile(r"""["']([^"'\n]*)["']""")
@@ -219,16 +216,101 @@ def _resolve(value: str, env: dict[str, str], stack: frozenset[str] = frozenset(
     return VAR_REF.sub(replace, value)
 
 
-def _assignment_value(match: re.Match[str]) -> str:
-    for part in match.group(2, 3, 4):
-        if part is not None:
-            return part
-    return ""
+def _read_single(line: str, index: int) -> tuple[str, int] | None:
+    end = line.find("'", index + 1)
+    if line[index:index + 1] != "'" or end < 0:
+        return None
+    return line[index + 1 : end], end + 1
 
 
-def _is_shell_expansion(value: str) -> bool:
-    """A command or variable expansion is not a stored literal pin."""
-    return value.startswith("$") or "$(" in value or "${" in value
+def _read_double(line: str, index: int) -> tuple[str, int, bool] | None:
+    """Quoted text, the next index, and whether an unescaped $ remains."""
+    if line[index:index + 1] != '"':
+        return None
+    chars: list[str] = []
+    expansive = False
+    index += 1
+    while index < len(line):
+        char = line[index]
+        if char == "\\" and index + 1 < len(line):
+            chars.append(line[index + 1])
+            index += 2
+            continue
+        if char == '"':
+            return "".join(chars), index + 1, expansive
+        if char == "$":
+            expansive = True
+        chars.append(char)
+        index += 1
+    return None
+
+
+def _read_bare(line: str, index: int) -> tuple[str, int, bool] | None:
+    start = index
+    while index < len(line) and line[index] not in " \t'\"":
+        index += 1
+    if index == start:
+        return None
+    raw = line[start:index]
+    chars: list[str] = []
+    expansive = False
+    cursor = 0
+    while cursor < len(raw):
+        if raw[cursor] == "\\" and cursor + 1 < len(raw):
+            chars.append(raw[cursor + 1])
+            cursor += 2
+            continue
+        if raw[cursor] == "$":
+            expansive = True
+        chars.append(raw[cursor])
+        cursor += 1
+    return "".join(chars), index, expansive
+
+
+def _parse_assignment(line: str) -> tuple[str, str, bool] | None:
+    """One assignment as bash stores it.
+
+    The third value is true when the stored text is literal. A hash is a
+    comment only after whitespace. Single quotes do not expand. None means
+    the line is not one simple assignment.
+    """
+    match = re.match(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)=", line)
+    if match is None:
+        return None
+    name = match.group(1)
+    index = match.end()
+    if index < len(line) and line[index] in " \t":
+        while index < len(line) and line[index] in " \t":
+            index += 1
+        if index >= len(line) or line[index] == "#":
+            return name, "", True
+        return None
+    value = ""
+    expansive = False
+    while index < len(line) and line[index] not in " \t":
+        if line[index] == "'":
+            part = _read_single(line, index)
+            if part is None:
+                return None
+            text, index = part
+        elif line[index] == '"':
+            part = _read_double(line, index)
+            if part is None:
+                return None
+            text, index, part_expansive = part
+            expansive = expansive or part_expansive
+        else:
+            part = _read_bare(line, index)
+            if part is None:
+                return None
+            text, index, part_expansive = part
+            expansive = expansive or part_expansive
+        value += text
+    while index < len(line) and line[index] in " \t":
+        index += 1
+    if index < len(line) and line[index] != "#":
+        return None
+    return name, value, not expansive
 
 
 def _is_https(url: str) -> bool:
@@ -277,18 +359,19 @@ def _pins_in_script(script_path: Path, relative: str, arch: str) -> list[Pin]:
     env: dict[str, str] = {}
     literals: list[tuple[str, str]] = []
     for line in active.splitlines():
-        match = ASSIGNMENT.match(line)
-        if match is None:
+        parsed = _parse_assignment(line)
+        if parsed is None:
             continue
-        name, value = match.group(1), _assignment_value(match)
+        name, value, literal = parsed
         env[name] = value
-        literals.append((name, value))
+        if literal:
+            literals.append((name, value))
 
     pins: list[Pin] = []
     seen: dict[str, str] = {}
     for name, value in literals:
         parsed = PIN_NAME.fullmatch(name)
-        if parsed is None or _is_shell_expansion(value):
+        if parsed is None:
             continue
         algo = parsed.group(2).lower()
         width = 64 if algo == "sha256" else 128
