@@ -504,9 +504,71 @@ class RepositoryPolicyTests(unittest.TestCase):
             self.fail(f"goss command cannot be parsed: {command}")
             return []
 
+    def _strip_shell_comment(self, command: str) -> str:
+        out: list[str] = []
+        quote = ""
+        i = 0
+        while i < len(command):
+            ch = command[i]
+            if quote:
+                out.append(ch)
+                if ch == quote:
+                    quote = ""
+                i += 1
+                continue
+            if ch in "\"'":
+                quote = ch
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "#":
+                break
+            out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def _shell_argv(self, command: str) -> list[list[str]]:
+        text = self._strip_shell_comment(command)
+        parts: list[str] = []
+        buf: list[str] = []
+        quote = ""
+        i = 0
+        while i < len(text):
+            ch = text[i]
+            if quote:
+                buf.append(ch)
+                if ch == quote:
+                    quote = ""
+                i += 1
+                continue
+            if ch in "\"'":
+                quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if text.startswith("&&", i) or text.startswith("||", i):
+                parts.append("".join(buf))
+                buf = []
+                i += 2
+                continue
+            if ch in ";\n|&":
+                parts.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+            buf.append(ch)
+            i += 1
+        parts.append("".join(buf))
+        found = []
+        for part in parts:
+            if part.strip():
+                argv = self._command_argv(part.strip())
+                if argv:
+                    found.append(argv)
+        return found
+
     def _standalone_argv(self, command: str) -> list[str] | None:
-        # One command. Separators, comments, and short-circuit chains do not run
-        # as a version check. The images use "< /dev/null" and nothing else.
+        # The positive check is one command. The images use "< /dev/null".
         if re.search(r"&&|\|\||[|;&#\n]", command):
             return None
         return self._command_argv(command.strip())
@@ -536,9 +598,9 @@ class RepositoryPolicyTests(unittest.TestCase):
                 versions.append(command)
         self.assertTrue(versions, f"missing {binary} --version")
         for command, _status in rows:
-            argv = self._standalone_argv(command)
-            if argv and argv[0] in rejected:
-                self.fail(f"{command} runs {argv[0]}")
+            for argv in self._shell_argv(command):
+                if argv[0] in rejected:
+                    self.fail(f"{command} runs {argv[0]}")
 
     def _assert_core_herdr(self, files: dict, commands: dict) -> None:
         core = "/usr/local/bin/herdr-core"
@@ -807,6 +869,38 @@ class RepositoryPolicyTests(unittest.TestCase):
         """
         with self.assertRaises(AssertionError):
             self._assert_core_herdr(*self._goss_sections(commented))
+        extra_legacy = """
+        file:
+          /usr/local/bin/herdr-core:
+            exists: true
+            filetype: file
+          /usr/local/bin/hc:
+            exists: true
+            filetype: symlink
+            linked-to: herdr-core
+        command:
+          "/usr/local/bin/hc --version < /dev/null":
+            exit-status: 0
+          "also legacy":
+            exit-status: 0
+            exec: "true && /usr/local/bin/herdr --version"
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_core_herdr(*self._goss_sections(extra_legacy))
+        extra_core = """
+        file:
+          /usr/local/bin/herdr:
+            exists: true
+            filetype: file
+        command:
+          "/usr/local/bin/herdr --version < /dev/null":
+            exit-status: 0
+          "also core":
+            exit-status: 0
+            exec: "true && /usr/local/bin/hc --version"
+        """
+        with self.assertRaises(AssertionError):
+            self._assert_legacy_herdr(*self._goss_sections(extra_core))
 
     def test_ai_tooling_ships_only_in_agentic_family(self) -> None:
         ai_scripts = [
