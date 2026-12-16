@@ -287,12 +287,40 @@ finally:
 ' "$parent" "$token"
 }
 
+# auth.root is the parent that created the token, with no trailing
+# newline. Cleanup may drop a stale pointer only after this path is
+# the selected root. A symlink is refused.
+record_auth_root() {
+  local parent="$1" rootf recorded
+  rootf="${STATE_DIR}/auth.root"
+  if [[ -L "$rootf" || ( -e "$rootf" && ! -f "$rootf" ) ]]; then
+    echo "ERROR: refusing auth root record" >&2
+    return 1
+  fi
+  if [[ -f "$rootf" ]]; then
+    recorded=""
+    IFS= read -r -d '' recorded < "$rootf" || true
+    if [[ "$recorded" != "$parent" ]]; then
+      echo "ERROR: refusing auth root" >&2
+      return 1
+    fi
+    return 0
+  fi
+  if ! printf '%s' "$parent" > "$rootf"; then
+    return 1
+  fi
+  chmod 600 "$rootf"
+}
+
 abandon_auth_dir() {
   local parent="$1" token="$2" loc raw bytes
   [[ "$token" =~ ^[0-9a-f]{32}$ ]] || {
     echo "ERROR: refusing unexpected auth location" >&2
     return 1
   }
+  if ! record_auth_root "$parent"; then
+    return 1
+  fi
   loc="${STATE_DIR}/auth.location"
   if [[ -L "$loc" || ( -e "$loc" && ! -f "$loc" ) ]]; then
     echo "ERROR: refusing auth location symlink" >&2
@@ -322,11 +350,11 @@ abandon_auth_dir() {
     echo "ERROR: auth file was not removed" >&2
     return 1
   fi
-  rm -f -- "$loc"
+  rm -f -- "$loc" "${STATE_DIR}/auth.root"
 }
 
 remove_vpn_secrets() {
-  local loc token raw bytes parent
+  local loc token raw bytes parent rootf recorded
   rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
   loc="${STATE_DIR}/auth.location"
   [[ -e "$loc" || -L "$loc" ]] || return 0
@@ -350,11 +378,40 @@ remove_vpn_secrets() {
     echo "ERROR: refusing auth path symlink" >&2
     return 1
   fi
-  if ! delete_relocated_auth "$parent" "$token"; then
-    echo "ERROR: auth file was not removed" >&2
-    return 1
+  rootf="${STATE_DIR}/auth.root"
+  if [[ -e "$rootf" || -L "$rootf" ]]; then
+    if [[ -L "$rootf" || ! -f "$rootf" ]]; then
+      echo "ERROR: refusing auth root record" >&2
+      return 1
+    fi
+    recorded=""
+    IFS= read -r -d '' recorded < "$rootf" || true
+    # A different root is not the original. Do not delete and do not
+    # drop the pointer. Missing-token success applies only here, after
+    # the recorded path matches the selected parent.
+    if [[ "$recorded" != "$parent" ]]; then
+      echo "ERROR: refusing auth root" >&2
+      return 1
+    fi
+    if ! delete_relocated_auth "$parent" "$token"; then
+      echo "ERROR: auth file was not removed" >&2
+      return 1
+    fi
+    rm -f "$loc" "$rootf"
+    return 0
   fi
-  rm -f "$loc"
+  # No record. Delete only when this parent still holds the token
+  # directory. A missing directory is not proof of the original root.
+  if [[ -d "${parent}/${token}" && ! -L "${parent}/${token}" ]]; then
+    if ! delete_relocated_auth "$parent" "$token"; then
+      echo "ERROR: auth file was not removed" >&2
+      return 1
+    fi
+    rm -f "$loc"
+    return 0
+  fi
+  echo "ERROR: auth file was not removed" >&2
+  return 1
 }
 
 # Create the auth directory and file on the descriptors opened with
@@ -1272,6 +1329,10 @@ PY
     if [[ -e "$dir" || -L "$dir" ]]; then
       abandon_auth_dir "$parent" "$token" || return 1
     fi
+    return 1
+  fi
+  if ! record_auth_root "$parent"; then
+    delete_relocated_auth "$parent" "$token" || true
     return 1
   fi
   if ! printf '%s' "$token" > "${STATE_DIR}/auth.location"; then

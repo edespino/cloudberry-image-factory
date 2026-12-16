@@ -152,6 +152,8 @@ class Scan:
         self.line_bad = False
         self.committed = False
         self.seen_export = False
+        self.comment = False
+        self.word_start = False
 
     def end_line(self):
         if self.saw_value and not self.committed:
@@ -293,13 +295,18 @@ class Scan:
             self.secret_name = None
 
     def drive(self, byte):
+        # A skipped command can quote across physical lines. Keep that
+        # quote open so the interior is not parsed as an assignment.
+        # '#' starts a comment only at a word boundary.
         if self.phase == "skip":
+            self._skip(byte)
             return
         if self.phase == "lead":
             if byte in (0x20, 0x09):
                 return
             if byte == 0x23:
                 self.phase = "skip"
+                self.comment = True
                 return
             self.phase = "key"
         if self.phase == "key":
@@ -314,6 +321,7 @@ class Scan:
                     self.phase = "lead"
                     return
                 self.phase = "skip"
+                self.word_start = True
                 return
             if len(self.key) >= 64:
                 self.phase = "skip"
@@ -325,14 +333,113 @@ class Scan:
                 return
             if byte == 0x23:
                 self.phase = "skip"
+                self.comment = True
                 return
             self.line_bad = True
             self.phase = "skip"
+            self.word_start = True
             return
         self._value(byte)
 
+    def _skip(self, byte):
+        if self.comment:
+            return
+        if self.open_quote == "single":
+            if byte == 0x27:
+                self.open_quote = False
+            return
+        if self.open_quote == "double":
+            if byte in (0x0A, 0x0D):
+                self.escape = False
+                return
+            if self.escape:
+                self.escape = False
+                return
+            if byte == 0x5C:
+                self.escape = True
+                return
+            if byte == 0x22:
+                self.open_quote = False
+            return
+        if self.open_quote == "ansi":
+            if self.escape:
+                self.escape = False
+                return
+            if byte == 0x5C:
+                self.escape = True
+                return
+            if byte == 0x27:
+                self.open_quote = False
+            return
+        if self.escape:
+            self.escape = False
+            self.word_start = False
+            return
+        if self.dollar and byte == 0x28:
+            self.depth += 1
+            self.dollar = False
+            self.word_start = False
+            return
+        if self.dollar and byte == 0x27 and not self.ticks:
+            self.dollar = False
+            self.open_quote = "ansi"
+            self.word_start = False
+            return
+        if byte == 0x5C and not self.ticks:
+            self.escape = True
+            self.dollar = False
+            self.word_start = False
+            return
+        if byte == 0x27 and not self.ticks:
+            self.dollar = False
+            self.open_quote = "single"
+            self.word_start = False
+            return
+        if byte == 0x22 and not self.ticks:
+            self.dollar = False
+            self.open_quote = "double"
+            self.word_start = False
+            return
+        if byte == 0x60:
+            self.ticks = not self.ticks
+            self.dollar = False
+            self.word_start = False
+            return
+        if byte == 0x24:
+            self.dollar = True
+            self.word_start = False
+            return
+        self.dollar = False
+        if self.depth > 0 and byte == 0x28:
+            self.depth += 1
+            self.word_start = False
+            return
+        if self.depth > 0 and byte == 0x29:
+            if self.depth > 0:
+                self.depth -= 1
+            self.word_start = False
+            return
+        if (
+            byte == 0x23
+            and self.word_start
+            and self.depth == 0
+            and not self.ticks
+        ):
+            self.comment = True
+            return
+        if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
+            self.word_start = True
+            return
+        if (
+            byte in (0x3B, 0x26, 0x7C, 0x3C, 0x3E)
+            and self.depth == 0
+            and not self.ticks
+        ):
+            self.word_start = True
+            return
+        self.word_start = False
+
     def _quoted_break(self, byte):
-        self.nonempty = True
         if byte in (0x0A, 0x0D) and self.is_root:
             self.line_bad = True
             return True
@@ -348,6 +455,7 @@ class Scan:
                 self.open_quote = False
                 return
             self._dec(byte)
+            self.nonempty = True
             return
         if self.open_quote == "double":
             self._append(byte)
@@ -356,6 +464,7 @@ class Scan:
                 if self._quoted_break(byte):
                     return
                 self._dec(byte)
+                self.nonempty = True
                 return
             if self.escape:
                 self.escape = False
@@ -371,7 +480,6 @@ class Scan:
                 return
             if byte == 0x22:
                 self.open_quote = False
-                self.nonempty = True
                 return
             if byte in (0x24, 0x60):
                 self.special = True
@@ -386,12 +494,13 @@ class Scan:
                 return
             if byte == 0x5C:
                 self.escape = True
-                self.nonempty = True
                 return
             if byte == 0x27:
                 self.open_quote = False
                 return
-            self._quoted_break(byte)
+            if self._quoted_break(byte):
+                return
+            self.nonempty = True
             return
         if self.escape:
             self.escape = False
@@ -408,6 +517,7 @@ class Scan:
             # Top-level redirect or list operator. Do not keep it for eval.
             self.line_bad = True
             self.phase = "skip"
+            self.word_start = True
             return
         if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
             self.phase = "tail"
@@ -425,19 +535,16 @@ class Scan:
             self.special = True
             self.open_quote = "ansi"
             self._append(byte)
-            self.nonempty = True
             return
         if byte == 0x27 and not self.ticks:
             self.dollar = False
             self.open_quote = "single"
             self._append(byte)
-            self.nonempty = True
             return
         if byte == 0x22 and not self.ticks:
             self.dollar = False
             self.open_quote = "double"
             self._append(byte)
-            self.nonempty = True
             return
         self.dollar = False
         self._append(byte)
@@ -509,9 +616,72 @@ def ident_at(buf, i):
         j += 1
     return buf[i:j], j
 
+def arith_has_secret(buf, start, end, names):
+    # Bare NAME, $NAME, and ${NAME...} inside one arithmetic expression.
+    i = start
+    while i < end:
+        cur = buf[i]
+        if cur == 0x24 and i + 1 < end:
+            if buf[i + 1] == 0x7B:
+                j = i + 2
+                if j < end and buf[j] in (0x23, 0x21):
+                    name, _end = ident_at(buf, j + 1)
+                    if name in names:
+                        return True
+                name, _end = ident_at(buf, j)
+                if name in names:
+                    return True
+            else:
+                name, _end = ident_at(buf, i + 1)
+                if name in names:
+                    return True
+            i += 1
+            continue
+        name, j = ident_at(buf, i)
+        if name:
+            if name in names:
+                return True
+            i = j
+            continue
+        i += 1
+    return False
+
+def arith_paren(buf, open_at, names):
+    # open_at is the second '(' of $(().
+    depth = 0
+    j = open_at + 1
+    n = len(buf)
+    while j < n:
+        if buf[j] == 0x28:
+            depth += 1
+        elif buf[j] == 0x29:
+            if depth == 0:
+                if j + 1 < n and buf[j + 1] == 0x29:
+                    return j + 2, arith_has_secret(buf, open_at + 1, j, names)
+                return n, arith_has_secret(buf, open_at + 1, n, names)
+            depth -= 1
+        j += 1
+    return n, arith_has_secret(buf, open_at + 1, n, names)
+
+def arith_bracket(buf, open_at, names):
+    # open_at is '[' of $[].
+    depth = 0
+    j = open_at + 1
+    n = len(buf)
+    while j < n:
+        if buf[j] == 0x5B:
+            depth += 1
+        elif buf[j] == 0x5D:
+            if depth == 0:
+                return j + 1, arith_has_secret(buf, open_at + 1, j, names)
+            depth -= 1
+        j += 1
+    return n, arith_has_secret(buf, open_at + 1, n, names)
+
 def references_secret(script):
-    # $NAME and ${NAME...} outside single quotes. A longer name does not match.
-    # A default such as ${NAME:-path} still names the parameter.
+    # $NAME, ${NAME...}, and a bare NAME inside $(( )) or $[ ].
+    # A longer name does not match. A default such as ${NAME:-path}
+    # still names the parameter. Single quotes hide the text.
     i = 0
     n = len(script)
     in_single = False
@@ -546,6 +716,18 @@ def references_secret(script):
             i += 1
             continue
         if cur == 0x24:
+            if i + 2 < n and script[i + 1] == 0x28 and script[i + 2] == 0x28:
+                end, hit = arith_paren(script, i + 2, SECRET_NAMES)
+                if hit:
+                    return True
+                i = end
+                continue
+            if i + 1 < n and script[i + 1] == 0x5B:
+                end, hit = arith_bracket(script, i + 1, SECRET_NAMES)
+                if hit:
+                    return True
+                i = end
+                continue
             if i + 1 < n and script[i + 1] == 0x7B:
                 j = i + 2
                 if j < n and script[j] in (0x23, 0x21):
@@ -707,7 +889,8 @@ load_auth_root_for_off() {
   local root="" root_bad=0 file_rc=0
   local inspect_user="" inspect_pass="" inspect_ovpn="" inspect_b64=""
   local inspect_status="" inspect_payload="" inspect_carry_state="" inspect_carry=""
-  local prior_carry="" prior_bad=0
+  local prior_carry="" prior_bad=0 pending_expand=""
+  local expanded="" marked=""
   local st_user="" st_pass="" st_ovpn="" st_b64=""
 
   env_key_status() {
@@ -729,8 +912,11 @@ load_auth_root_for_off() {
     esac
   }
 
+  # Lengths from Python are byte counts. Slice in the C locale so a
+  # UTF-8 path matches under a UTF-8 locale as well.
   read_one() {
     local f="$1" out="" rc=0 rest="" win_len="" carry_len=""
+    local LC_ALL=C
     [[ "$f" == /* ]] || die "credentials path must be absolute"
     out="$(read_auth_root_value "$f" "$(id -u)")" && rc=0 || rc=$?
     if [[ "$rc" -eq 2 ]]; then
@@ -840,7 +1026,8 @@ load_auth_root_for_off() {
   }
 
   # Exit 0 when the joined script names a secret parameter. A default
-  # still counts. Single quotes and a backslash before the dollar do not.
+  # still counts. Bare names inside $(( )) and $[ ] count. Single quotes
+  # and a backslash before the dollar do not.
   replay_refuses() {
     python3 - "$1" <<'PY'
 import sys
@@ -870,6 +1057,65 @@ def ident_at(buf, i):
             break
         j += 1
     return buf[i:j], j
+
+def arith_has_secret(buf, start, end, names):
+    i = start
+    while i < end:
+        cur = buf[i]
+        if cur == 0x24 and i + 1 < end:
+            if buf[i + 1] == 0x7B:
+                j = i + 2
+                if j < end and buf[j] in (0x23, 0x21):
+                    name, _end = ident_at(buf, j + 1)
+                    if name in names:
+                        return True
+                name, _end = ident_at(buf, j)
+                if name in names:
+                    return True
+            else:
+                name, _end = ident_at(buf, i + 1)
+                if name in names:
+                    return True
+            i += 1
+            continue
+        name, j = ident_at(buf, i)
+        if name:
+            if name in names:
+                return True
+            i = j
+            continue
+        i += 1
+    return False
+
+def arith_paren(buf, open_at, names):
+    depth = 0
+    j = open_at + 1
+    n = len(buf)
+    while j < n:
+        if buf[j] == 0x28:
+            depth += 1
+        elif buf[j] == 0x29:
+            if depth == 0:
+                if j + 1 < n and buf[j + 1] == 0x29:
+                    return j + 2, arith_has_secret(buf, open_at + 1, j, names)
+                return n, arith_has_secret(buf, open_at + 1, n, names)
+            depth -= 1
+        j += 1
+    return n, arith_has_secret(buf, open_at + 1, n, names)
+
+def arith_bracket(buf, open_at, names):
+    depth = 0
+    j = open_at + 1
+    n = len(buf)
+    while j < n:
+        if buf[j] == 0x5B:
+            depth += 1
+        elif buf[j] == 0x5D:
+            if depth == 0:
+                return j + 1, arith_has_secret(buf, open_at + 1, j, names)
+            depth -= 1
+        j += 1
+    return n, arith_has_secret(buf, open_at + 1, n, names)
 
 i = 0
 n = len(script)
@@ -906,6 +1152,20 @@ while i < n:
         i += 1
         continue
     if cur == 0x24:
+        if i + 2 < n and script[i + 1] == 0x28 and script[i + 2] == 0x28:
+            end, hit_arith = arith_paren(script, i + 2, secrets)
+            if hit_arith:
+                hit = True
+                break
+            i = end
+            continue
+        if i + 1 < n and script[i + 1] == 0x5B:
+            end, hit_arith = arith_bracket(script, i + 1, secrets)
+            if hit_arith:
+                hit = True
+                break
+            i = end
+            continue
         if i + 1 < n and script[i + 1] == 0x7B:
             j = i + 2
             if j < n and script[j] in (0x23, 0x21):
@@ -935,11 +1195,14 @@ PY
     fi
   }
 
+  # An expand root stays pending so the winning chain is evaluated
+  # once. A later literal discards it. A later expand replaces it.
   apply_one() {
-    local expanded="" joined="" marked="" secret_rc=0
+    local joined="" secret_rc=0
     case "$inspect_status" in
       none) ;;
       literal)
+        pending_expand=""
         if auth_root_value_ok "$inspect_payload"; then
           root="$inspect_payload"
           root_bad=0
@@ -949,6 +1212,7 @@ PY
         fi
         ;;
       expand)
+        pending_expand=""
         if [[ "$prior_bad" -eq 1 ]]; then
           root=""
           root_bad=1
@@ -960,23 +1224,14 @@ PY
             root=""
             root_bad=1
           else
-            marked="$(expand_auth_rhs "$joined" && printf '\n.')" || die "refusing auth root in credentials file"
-            case "$marked" in
-              *$'\n.') ;;
-              *) die "refusing auth root in credentials file" ;;
-            esac
-            expanded="${marked%$'\n.'}"
-            if auth_root_value_ok "$expanded"; then
-              root="$expanded"
-              root_bad=0
-            else
-              root=""
-              root_bad=1
-            fi
+            pending_expand="$joined"
+            root=""
+            root_bad=0
           fi
         fi
         ;;
       bad)
+        pending_expand=""
         root=""
         root_bad=1
         ;;
@@ -1046,6 +1301,21 @@ PY
       apply_overlay "$HOST_CREDS"
     else
       die "refusing ${HOST_CREDS}"
+    fi
+  fi
+  if [[ -n "$pending_expand" && "$root_bad" -eq 0 ]]; then
+    marked="$(expand_auth_rhs "$pending_expand" && printf '\n.')" || die "refusing auth root in credentials file"
+    case "$marked" in
+      *$'\n.') ;;
+      *) die "refusing auth root in credentials file" ;;
+    esac
+    expanded="${marked%$'\n.'}"
+    if auth_root_value_ok "$expanded"; then
+      root="$expanded"
+      root_bad=0
+    else
+      root=""
+      root_bad=1
     fi
   fi
   if [[ "$root_bad" -eq 1 ]]; then
