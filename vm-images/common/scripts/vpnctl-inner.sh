@@ -232,20 +232,119 @@ auth_root_ok() {
   return 1
 }
 
+# Open the auth file as root. The directory is mode 0700 and owned by the
+# profile user, so the caller cannot search it. lstat does not follow a symlink.
+auth_file_private() {
+  local path="$1" uid="$2"
+  sudo -n python3 -c '
+import os, stat, sys
+path, uid = sys.argv[1], sys.argv[2]
+try:
+    info = os.lstat(path)
+except OSError:
+    raise SystemExit(1)
+if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+    raise SystemExit(1)
+if str(info.st_uid) != uid:
+    raise SystemExit(1)
+if stat.S_IMODE(info.st_mode) != 0o400:
+    raise SystemExit(1)
+' "$path" "$uid"
+}
+
+# Walk from / with O_NOFOLLOW. A symlink ancestor must not redirect the unlink.
+# Missing auth.txt is success. unlink removes a symlink and does not follow it.
+delete_relocated_auth() {
+  local parent="$1" token="$2"
+  sudo -n python3 -c '
+import os, sys
+parent, token = sys.argv[1], sys.argv[2]
+hexdigits = "0123456789abcdef"
+if len(token) != 32 or any(ch not in hexdigits for ch in token):
+    raise SystemExit(1)
+if not parent.startswith("/") or parent.endswith("/") or "\0" in parent:
+    raise SystemExit(1)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+except OSError:
+    raise SystemExit(1)
+try:
+    for part in parent.split("/"):
+        if part == "":
+            continue
+        if part == "." or part == "..":
+            raise SystemExit(1)
+        try:
+            nxt = os.open(part, flags, dir_fd=fd)
+        except OSError:
+            raise SystemExit(1)
+        os.close(fd)
+        fd = nxt
+    try:
+        child = os.open(token, flags, dir_fd=fd)
+    except FileNotFoundError:
+        raise SystemExit(0)
+    except OSError:
+        raise SystemExit(1)
+    try:
+        try:
+            os.unlink("auth.txt", dir_fd=child)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            raise SystemExit(1)
+    finally:
+        os.close(child)
+    try:
+        os.rmdir(token, dir_fd=fd)
+    except OSError:
+        pass
+finally:
+    os.close(fd)
+' "$parent" "$token"
+}
+
 abandon_auth_dir() {
-  local dir="$1"
-  # A symlink here would make rm delete a file outside the auth root.
-  if [[ -L "$dir" || -L "${dir}/auth.txt" ]]; then
+  local parent="$1" token="$2" loc raw bytes
+  [[ "$token" =~ ^[0-9a-f]{32}$ ]] || {
+    echo "ERROR: refusing unexpected auth location" >&2
+    return 1
+  }
+  loc="${STATE_DIR}/auth.location"
+  if [[ -L "$loc" || ( -e "$loc" && ! -f "$loc" ) ]]; then
+    echo "ERROR: refusing auth location symlink" >&2
+    return 1
+  fi
+  if [[ -f "$loc" ]]; then
+    raw="$(tr -cd '0-9a-f' < "$loc" 2>/dev/null || true)"
+    bytes="$(wc -c < "$loc" | awk '{print $1}')"
+    if [[ "$raw" != "$token" || "$bytes" != 32 ]]; then
+      echo "ERROR: refusing unexpected auth location" >&2
+      return 1
+    fi
+  else
+    # Record the token before deletion so a later off can retry.
+    if ! printf '%s' "$token" > "$loc"; then
+      return 1
+    fi
+    if ! chmod 600 "$loc"; then
+      return 1
+    fi
+  fi
+  if [[ -L "$parent" || -L "${parent}/${token}" ]]; then
     echo "ERROR: refusing auth path symlink" >&2
     return 1
   fi
-  sudo -n rm -f -- "${dir}/auth.txt" 2>/dev/null || true
-  sudo -n rmdir -- "$dir" 2>/dev/null || true
-  rm -f -- "${STATE_DIR}/auth.location"
+  if ! delete_relocated_auth "$parent" "$token"; then
+    echo "ERROR: auth file was not removed" >&2
+    return 1
+  fi
+  rm -f -- "$loc"
 }
 
 remove_vpn_secrets() {
-  local loc token raw bytes parent dir
+  local loc token raw bytes parent
   rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
   loc="${STATE_DIR}/auth.location"
   [[ -e "$loc" || -L "$loc" ]] || return 0
@@ -265,18 +364,75 @@ remove_vpn_secrets() {
     echo "ERROR: refusing auth root" >&2
     return 1
   fi
-  if [[ -L "$parent" ]]; then
-    echo "ERROR: refusing auth root symlink" >&2
-    return 1
-  fi
-  dir="${parent}/${token}"
-  if [[ -L "$dir" || -L "${dir}/auth.txt" ]]; then
+  if [[ -L "$parent" || -L "${parent}/${token}" ]]; then
     echo "ERROR: refusing auth path symlink" >&2
     return 1
   fi
-  sudo -n rm -f -- "${dir}/auth.txt" || return 1
-  sudo -n rmdir -- "$dir" 2>/dev/null || true
+  if ! delete_relocated_auth "$parent" "$token"; then
+    echo "ERROR: auth file was not removed" >&2
+    return 1
+  fi
   rm -f "$loc"
+}
+
+# Pin the pid, confirm it is this vpnctl OpenVPN, then signal that same process.
+signal_our_openvpn() {
+  local pid="$1" how="$2"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ "$how" == TERM || "$how" == KILL ]] || return 1
+  sudo -n python3 -c '
+import os, signal, sys
+pid_s, how, config, pidfile = sys.argv[1:]
+try:
+    pid = int(pid_s)
+except ValueError:
+    raise SystemExit(1)
+try:
+    pidfd = os.pidfd_open(pid, 0)
+except (AttributeError, OSError):
+    raise SystemExit(1)
+try:
+    base = "/proc/" + pid_s
+    try:
+        exe = os.readlink(base + "/exe")
+        comm = open(base + "/comm", "rb").read()
+        raw = open(base + "/cmdline", "rb").read()
+    except OSError:
+        raise SystemExit(1)
+    deleted = " (deleted)"
+    if exe.endswith(deleted):
+        exe = exe[: -len(deleted)]
+    if os.path.basename(exe) != "openvpn":
+        raise SystemExit(1)
+    if comm.endswith(b"\n"):
+        comm = comm[:-1]
+    if comm != b"openvpn":
+        raise SystemExit(1)
+    if raw.endswith(b"\0"):
+        raw = raw[:-1]
+    args = raw.split(b"\0")
+    if not args or os.path.basename(args[0]) != b"openvpn":
+        raise SystemExit(1)
+    config_b = os.fsencode(config)
+    pidfile_b = os.fsencode(pidfile)
+
+    def paired(flag, value):
+        return any(
+            args[index] == flag and index + 1 < len(args) and args[index + 1] == value
+            for index in range(len(args) - 1)
+        )
+
+    if not (
+        paired(b"--config", config_b)
+        and paired(b"--daemon", b"vpnctl")
+        and paired(b"--writepid", pidfile_b)
+    ):
+        raise SystemExit(1)
+    sig = signal.SIGTERM if how == "TERM" else signal.SIGKILL
+    signal.pidfd_send_signal(pidfd, sig)
+finally:
+    os.close(pidfd)
+' "$pid" "$how" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
 }
 
 vpn_off() {
@@ -285,15 +441,14 @@ vpn_off() {
     local pid
     pid="$(tr -cd '0-9' < "$VPN_PID_FILE" 2>/dev/null || true)"
     if [[ -n "${pid:-}" ]]; then
-      if pid_is_our_openvpn "$pid"; then
-        sudo kill -TERM "$pid" 2>/dev/null || true
+      if signal_our_openvpn "$pid" TERM; then
         local _
         for _ in $(seq 1 10); do
           pid_is_our_openvpn "$pid" || break
           sleep 0.5
         done
         if pid_is_our_openvpn "$pid"; then
-          sudo kill -KILL "$pid" 2>/dev/null || true
+          signal_our_openvpn "$pid" KILL || true
         fi
       elif process_exists "$pid"; then
         # The pid belongs to someone else. Do not signal it, but do not
@@ -852,37 +1007,37 @@ PY
   sudo -n install -d -o "$drop_user" -m 700 -- "$dir" || return 1
   if [[ -L "$dir" || ! -d "$dir" ]]; then
     echo "ERROR: auth directory was not installed" >&2
+    abandon_auth_dir "$parent" "$token" || return 1
     return 1
   fi
-  if ! sudo -n install -o "$drop_user" -m 400 -- "$src" "${dir}/auth.txt"; then
-    abandon_auth_dir "$dir" || return 1
-    return 1
-  fi
-  if [[ -L "${dir}/auth.txt" || ! -f "${dir}/auth.txt" ]]; then
-    echo "ERROR: auth file was not installed" >&2
-    if [[ ! -L "${dir}/auth.txt" ]]; then
-      abandon_auth_dir "$dir" || return 1
-    fi
-    return 1
-  fi
-  if [[ "$(file_owner "$dir")" != "$drop_uid" || "$(file_owner "${dir}/auth.txt")" != "$drop_uid" ]]; then
+  # Owner and mode of the directory do not require search permission.
+  # The file check runs as root after the install, below.
+  if [[ "$(file_owner "$dir")" != "$drop_uid" ]]; then
     echo "ERROR: auth file owner is not the profile user" >&2
-    abandon_auth_dir "$dir" || return 1
+    abandon_auth_dir "$parent" "$token" || return 1
     return 1
   fi
   dir_mode="$(file_mode "$dir" || true)"
-  auth_mode="$(file_mode "${dir}/auth.txt" || true)"
-  if [[ "$dir_mode" != 700 || "$auth_mode" != 400 ]]; then
+  if [[ "$dir_mode" != 700 ]]; then
     echo "ERROR: auth file mode is not private to the profile user" >&2
-    abandon_auth_dir "$dir" || return 1
+    abandon_auth_dir "$parent" "$token" || return 1
+    return 1
+  fi
+  if ! sudo -n install -o "$drop_user" -m 400 -- "$src" "${dir}/auth.txt"; then
+    abandon_auth_dir "$parent" "$token" || return 1
+    return 1
+  fi
+  if ! auth_file_private "${dir}/auth.txt" "$drop_uid"; then
+    echo "ERROR: auth file is not private to the profile user" >&2
+    abandon_auth_dir "$parent" "$token" || return 1
     return 1
   fi
   if ! printf '%s' "$token" > "${STATE_DIR}/auth.location"; then
-    abandon_auth_dir "$dir" || return 1
+    abandon_auth_dir "$parent" "$token" || return 1
     return 1
   fi
   if ! chmod 600 "${STATE_DIR}/auth.location"; then
-    abandon_auth_dir "$dir" || return 1
+    abandon_auth_dir "$parent" "$token" || return 1
     return 1
   fi
   rm -f -- "$src"
@@ -935,13 +1090,19 @@ vpn_on() {
 
   attach_auth_user_pass
 
-  # Drop privileges after open if supported; keep log for diagnose
-  sudo openvpn \
+  # Drop privileges after open if supported; keep log for diagnose.
+  # An immediate failure never reaches the wait loop, so clean up here.
+  if ! sudo -n openvpn \
     --config "$VPN_CONFIG_FILE" \
     --daemon "vpnctl" \
     --log "$VPN_LOG_FILE" \
     --writepid "$VPN_PID_FILE" \
     --script-security 2
+  then
+    echo "ERROR: openvpn did not start" >&2
+    vpn_off >/dev/null 2>&1 || true
+    return 1
+  fi
 
   sudo chown "$(id -u):$(id -g)" "$VPN_LOG_FILE" 2>/dev/null || true
   if [[ -f "$VPN_PID_FILE" ]]; then
