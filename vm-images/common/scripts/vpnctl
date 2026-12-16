@@ -132,7 +132,26 @@ class Scan:
         self.replay = bytearray()
         self.replay_broken = False
         self.assign_name = b""
+        self.simple_commit = False
+        self.bs_cont = False
         self._reset()
+        self._take_snap()
+
+    def _take_snap(self):
+        # Assignments on this simple command roll back if a command word
+        # follows. The snapshot is the state from earlier lines.
+        self.snap_kind = self.root_kind
+        self.snap_raw = self.root_raw
+        self.snap_replay = bytes(self.replay)
+        self.snap_broken = self.replay_broken
+        self.snap_status = dict(self.status)
+
+    def _restore_snap(self):
+        self.root_kind = self.snap_kind
+        self.root_raw = self.snap_raw
+        self.replay = bytearray(self.snap_replay)
+        self.replay_broken = self.snap_broken
+        self.status = dict(self.snap_status)
 
     def _reset(self):
         self.phase = "lead"
@@ -156,17 +175,50 @@ class Scan:
         self.word_start = False
         self.command_prefix = False
         self.group = 0
+        self.bs_cont = False
+
+    def _as_command(self, byte):
+        # A command word drops every assignment on this simple command.
+        # An earlier line's root stays.
+        if self.simple_commit:
+            self._restore_snap()
+            self.simple_commit = False
+        self.command_prefix = True
+        self.dollar = False
+        self.escape = False
+        self.phase = "skip"
+        self.key.clear()
+        self.word_start = False
+        self._skip(byte)
+
+    def _commit_for_next(self):
+        # The next word is another assignment. Keep this one unless a
+        # command word appears later on the same simple command.
+        if self.saw_value and not self.committed:
+            if self.open_quote or self.escape:
+                self.line_bad = True
+            self._commit()
+            self.simple_commit = True
 
     def end_line(self):
-        # Digits with no redirection are a command name. '2' at the end
-        # of the line does not replace an earlier root.
-        if self.phase == "fd":
+        # A backslash-newline is not the end of the logical line.
+        if self.bs_cont and self.phase in ("tail", "fd", "asg"):
+            self.bs_cont = False
+            return
+        # Digits with no redirection, or a name with no '=', are a
+        # command. They do not replace an earlier root.
+        if self.phase == "fd" or self.phase == "asg":
+            if self.simple_commit:
+                self._restore_snap()
+                self.simple_commit = False
             self.command_prefix = True
         if self.saw_value and not self.committed:
             if self.open_quote or self.escape:
                 self.line_bad = True
             self._commit()
         self._reset()
+        self._take_snap()
+        self.simple_commit = False
 
     def _append(self, byte):
         # Secret values are counted, not stored. payload is the raw word.
@@ -308,6 +360,13 @@ class Scan:
         # A skipped command can quote across physical lines. The byte
         # that shows this is a command is part of that quote and comment
         # state. '#' starts a comment only at a word boundary.
+        if self.bs_cont:
+            self.bs_cont = False
+            if byte in (0x0A, 0x0D):
+                return
+            if self.phase in ("tail", "fd", "asg"):
+                self._as_command(byte)
+                return
         if self.phase == "skip":
             self._skip(byte)
             return
@@ -374,10 +433,23 @@ class Scan:
             # The value word is over. Do not keep its '$' for this byte.
             self.dollar = False
             self.escape = False
+            # A backslash may continue the line. The next byte decides.
+            if byte == 0x5C:
+                self.bs_cont = True
+                return
             # A digit may start an fd redirection (2>/dev/null) or a
             # command name (2). The next byte decides.
             if 48 <= byte <= 57:
                 self.phase = "fd"
+                return
+            # Another assignment on this simple command is not a command.
+            if (
+                65 <= byte <= 90
+                or 97 <= byte <= 122
+                or byte == 95
+            ):
+                self.phase = "asg"
+                self.key.append(byte)
                 return
             self.phase = "skip"
             self.word_start = True
@@ -386,10 +458,35 @@ class Scan:
             if byte in (0x3B, 0x26, 0x7C, 0x3C, 0x3E):
                 self.line_bad = True
             elif byte != 0x23:
-                self.command_prefix = True
+                self._as_command(byte)
+                return
             self._skip(byte)
             return
+        if self.phase == "asg":
+            if byte == 0x5C:
+                self.bs_cont = True
+                return
+            if (
+                48 <= byte <= 57
+                or 65 <= byte <= 90
+                or 97 <= byte <= 122
+                or byte == 95
+            ):
+                if len(self.key) >= 64:
+                    self._as_command(byte)
+                    return
+                self.key.append(byte)
+                return
+            if byte == 0x3D and shell_name(bytes(self.key)):
+                self._commit_for_next()
+                self._take_key()
+                return
+            self._as_command(byte)
+            return
         if self.phase == "fd":
+            if byte == 0x5C:
+                self.bs_cont = True
+                return
             if 48 <= byte <= 57:
                 return
             self.dollar = False
@@ -400,10 +497,9 @@ class Scan:
             if byte in (0x3C, 0x3E):
                 self.line_bad = True
                 self.word_start = True
-            else:
-                self.command_prefix = True
-                self.word_start = False
-            self._skip(byte)
+                self._skip(byte)
+                return
+            self._as_command(byte)
             return
         self._value(byte)
 
