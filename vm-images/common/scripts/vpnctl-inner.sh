@@ -211,6 +211,74 @@ if not (
 ' "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
 }
 
+auth_parent() {
+  printf '%s' "${VPNCTL_AUTH_ROOT:-/run/vpnctl}"
+}
+
+# Absolute, no trailing slash, no empty, "." or ".." component. "foo..bar"
+# is a name, not a parent-directory escape, and stays allowed.
+auth_root_ok() {
+  local parent="$1" rest part
+  [[ "$parent" == /* && "$parent" != */ ]] || return 1
+  rest="${parent#/}"
+  while [[ -n "$rest" ]]; do
+    part="${rest%%/*}"
+    [[ -n "$part" && "$part" != "." && "$part" != ".." ]] || return 1
+    if [[ "$rest" == "$part" ]]; then
+      return 0
+    fi
+    rest="${rest#*/}"
+  done
+  return 1
+}
+
+abandon_auth_dir() {
+  local dir="$1"
+  # A symlink here would make rm delete a file outside the auth root.
+  if [[ -L "$dir" || -L "${dir}/auth.txt" ]]; then
+    echo "ERROR: refusing auth path symlink" >&2
+    return 1
+  fi
+  sudo -n rm -f -- "${dir}/auth.txt" 2>/dev/null || true
+  sudo -n rmdir -- "$dir" 2>/dev/null || true
+  rm -f -- "${STATE_DIR}/auth.location"
+}
+
+remove_vpn_secrets() {
+  local loc token raw bytes parent dir
+  rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
+  loc="${STATE_DIR}/auth.location"
+  [[ -e "$loc" || -L "$loc" ]] || return 0
+  if [[ -L "$loc" || ! -f "$loc" ]]; then
+    echo "ERROR: refusing auth location symlink" >&2
+    return 1
+  fi
+  raw="$(tr -cd '0-9a-f' < "$loc" 2>/dev/null || true)"
+  bytes="$(wc -c < "$loc" | awk '{print $1}')"
+  if [[ ! "$raw" =~ ^[0-9a-f]{32}$ || "$bytes" != 32 ]]; then
+    echo "ERROR: refusing unexpected auth location" >&2
+    return 1
+  fi
+  token="$raw"
+  parent="$(auth_parent)"
+  if ! auth_root_ok "$parent"; then
+    echo "ERROR: refusing auth root" >&2
+    return 1
+  fi
+  if [[ -L "$parent" ]]; then
+    echo "ERROR: refusing auth root symlink" >&2
+    return 1
+  fi
+  dir="${parent}/${token}"
+  if [[ -L "$dir" || -L "${dir}/auth.txt" ]]; then
+    echo "ERROR: refusing auth path symlink" >&2
+    return 1
+  fi
+  sudo -n rm -f -- "${dir}/auth.txt" || return 1
+  sudo -n rmdir -- "$dir" 2>/dev/null || true
+  rm -f "$loc"
+}
+
 vpn_off() {
   init_state
   if [[ -f "$VPN_PID_FILE" ]]; then
@@ -228,15 +296,18 @@ vpn_off() {
           sudo kill -KILL "$pid" 2>/dev/null || true
         fi
       elif process_exists "$pid"; then
+        # The pid belongs to someone else. Do not signal it, but do not
+        # leave the credential file from the crashed OpenVPN behind.
         echo "ERROR: pid ${pid} is not the vpnctl OpenVPN process; not signaling" >&2
         rm -f "$VPN_PID_FILE"
+        remove_vpn_secrets || return 1
         return 1
       fi
     fi
     rm -f "$VPN_PID_FILE"
   fi
   # Do not killall openvpn: other sessions may exist.
-  rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
+  remove_vpn_secrets || return 1
   local _
   for _ in $(seq 1 15); do
     if ! vpn_status >/dev/null 2>&1; then
@@ -653,6 +724,171 @@ PY
   chmod 600 "$kh" || return 1
 }
 
+place_auth_for_drop_user() {
+  # OpenVPN starts as root, then setuid()s to the profile user. With
+  # auth-nocache and no server auth token it opens the auth file again
+  # at renegotiation, as that uid. A mode 0600 file in the 0700 state
+  # directory is readable by root and not by the dropped user.
+  local drop_user drop_uid parent mode owner grp oth token dir src
+  drop_user="$(python3 - "$VPN_CONFIG_FILE" <<'PY'
+import sys
+path = sys.argv[1]
+space = b" \t\n\v\f\r"
+bom = b"\xef\xbb\xbf"
+
+def params_of(line):
+    params = []
+    i = 0
+    n = len(line)
+    while i < n:
+        while i < n and line[i] in space:
+            i += 1
+        if i >= n or line[i] in b"#;":
+            break
+        buf = bytearray()
+        quote = line[i]
+        if quote in b"'\"":
+            i += 1
+            while i < n and line[i] != quote:
+                if quote == ord('"') and line[i] == ord("\\") and i + 1 < n:
+                    i += 1
+                buf.append(line[i])
+                i += 1
+            if i < n and line[i] == quote:
+                i += 1
+            params.append(bytes(buf))
+            continue
+        while i < n and line[i] not in space:
+            if line[i] == ord("\\") and i + 1 < n:
+                i += 1
+            buf.append(line[i])
+            i += 1
+        params.append(bytes(buf))
+    return params
+
+def tag_name(token):
+    if len(token) >= 3 and token.startswith(b"--"):
+        token = token[2:]
+    if len(token) >= 2 and token.startswith(b"<") and token.endswith(b">"):
+        return token[1:-1]
+    return None
+
+def is_close(line, name):
+    i = 0
+    n = len(line)
+    while i < n and line[i] in space:
+        i += 1
+    return line.startswith(b"</" + name + b">", i)
+
+with open(path, "rb") as handle:
+    data = handle.read()
+if data and not data.endswith(b"\n"):
+    data += b"\n"
+lines = data.split(b"\n")[:-1]
+chosen = None
+inline = None
+for index, line in enumerate(lines):
+    if inline is not None:
+        if is_close(line, inline):
+            inline = None
+        continue
+    parsed = line[3:] if index == 0 and line.startswith(bom) else line
+    params = params_of(parsed)
+    if not params:
+        continue
+    name = tag_name(params[0])
+    if name is not None and len(params) == 1:
+        inline = name
+        continue
+    token = params[0][2:] if len(params[0]) >= 3 and params[0].startswith(b"--") else params[0]
+    # options.c assigns username only when user has exactly one argument.
+    if token == b"user" and len(params) == 2:
+        chosen = params[1]
+if chosen is None:
+    sys.exit(0)
+sys.stdout.buffer.write(chosen)
+PY
+)" || return 1
+  [[ -n "$drop_user" ]] || return 0
+  [[ "$drop_user" =~ ^[A-Za-z_][-A-Za-z0-9._]*$ || "$drop_user" =~ ^[0-9]+$ ]] \
+    || { echo "ERROR: VPN profile user is not a local account name" >&2; return 1; }
+  drop_uid="$(id -u "$drop_user" 2>/dev/null || true)"
+  [[ -n "$drop_uid" && "$drop_uid" =~ ^[0-9]+$ ]] \
+    || { echo "ERROR: VPN profile user is not a local account" >&2; return 1; }
+  if [[ "$drop_uid" == "$(id -u)" ]]; then
+    return 0
+  fi
+  parent="$(auth_parent)"
+  auth_root_ok "$parent" \
+    || { echo "ERROR: auth root must be an absolute directory" >&2; return 1; }
+  if [[ -L "$parent" ]]; then
+    echo "ERROR: refusing auth root symlink" >&2
+    return 1
+  fi
+  if [[ ! -e "$parent" ]]; then
+    sudo -n install -d -o root -g root -m 711 -- "$parent" || return 1
+  fi
+  if [[ -L "$parent" || ! -d "$parent" ]]; then
+    echo "ERROR: auth root is not a directory" >&2
+    return 1
+  fi
+  owner="$(file_owner "$parent")" || return 1
+  mode="$(file_mode "$parent")" || return 1
+  mode=$((10#$mode))
+  grp=$(((mode / 10) % 10))
+  oth=$((mode % 10))
+  [[ $((grp & 2)) -eq 0 && $((oth & 2)) -eq 0 && $((oth & 1)) -eq 1 ]] \
+    || { echo "ERROR: auth root is not a private traversable directory" >&2; return 1; }
+  [[ "$owner" == 0 || "$owner" == "$(id -u)" ]] \
+    || { echo "ERROR: auth root has an unexpected owner" >&2; return 1; }
+  token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+  [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
+  dir="${parent}/${token}"
+  if [[ -e "$dir" || -L "$dir" ]]; then
+    echo "ERROR: auth directory already exists" >&2
+    return 1
+  fi
+  src="$VPN_AUTH_FILE"
+  sudo -n install -d -o "$drop_user" -m 700 -- "$dir" || return 1
+  if [[ -L "$dir" || ! -d "$dir" ]]; then
+    echo "ERROR: auth directory was not installed" >&2
+    return 1
+  fi
+  if ! sudo -n install -o "$drop_user" -m 400 -- "$src" "${dir}/auth.txt"; then
+    abandon_auth_dir "$dir" || return 1
+    return 1
+  fi
+  if [[ -L "${dir}/auth.txt" || ! -f "${dir}/auth.txt" ]]; then
+    echo "ERROR: auth file was not installed" >&2
+    if [[ ! -L "${dir}/auth.txt" ]]; then
+      abandon_auth_dir "$dir" || return 1
+    fi
+    return 1
+  fi
+  if [[ "$(file_owner "$dir")" != "$drop_uid" || "$(file_owner "${dir}/auth.txt")" != "$drop_uid" ]]; then
+    echo "ERROR: auth file owner is not the profile user" >&2
+    abandon_auth_dir "$dir" || return 1
+    return 1
+  fi
+  dir_mode="$(file_mode "$dir" || true)"
+  auth_mode="$(file_mode "${dir}/auth.txt" || true)"
+  if [[ "$dir_mode" != 700 || "$auth_mode" != 400 ]]; then
+    echo "ERROR: auth file mode is not private to the profile user" >&2
+    abandon_auth_dir "$dir" || return 1
+    return 1
+  fi
+  if ! printf '%s' "$token" > "${STATE_DIR}/auth.location"; then
+    abandon_auth_dir "$dir" || return 1
+    return 1
+  fi
+  if ! chmod 600 "${STATE_DIR}/auth.location"; then
+    abandon_auth_dir "$dir" || return 1
+    return 1
+  fi
+  rm -f -- "$src"
+  VPN_AUTH_FILE="${dir}/auth.txt"
+}
+
 vpn_on() {
   init_state
   if vpn_status >/dev/null 2>&1; then
@@ -683,11 +919,19 @@ vpn_on() {
     return 1
   fi
 
-  # Fresh sensitive material
-  rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE" "$VPN_LOG_FILE"
+  # Fresh sensitive material. A previous relocated auth file is removed
+  # here as well, not only the copy in the state directory.
+  rm -f "$VPN_LOG_FILE"
+  remove_vpn_secrets || return 1
   materialize_ovpn_config || return 1
   printf '%s\n%s\n' "$VPN_USERNAME" "$VPN_PASSWORD" >"$VPN_AUTH_FILE"
   chmod 600 "$VPN_AUTH_FILE"
+  # The tunnel is not up yet. A failed relocate must remove the credential
+  # copy and any partial directory, not leave them for a later off.
+  if ! place_auth_for_drop_user; then
+    remove_vpn_secrets || return 1
+    return 1
+  fi
 
   attach_auth_user_pass
 

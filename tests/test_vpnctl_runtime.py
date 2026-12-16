@@ -187,7 +187,13 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn('b"\\xef\\xbb\\xbf"', inner)
         self.assertIn('b"</" + name + b">"', inner)
         self.assertNotIn("Auth file not needed", inner)
-        self.assertEqual(inner.count('rm -f "$VPN_AUTH_FILE"'), 2)
+        self.assertEqual(inner.count('rm -f "$VPN_AUTH_FILE"'), 1)
+        self.assertEqual(inner.count("remove_vpn_secrets || return 1"), 4)
+        self.assertIn("place_auth_for_drop_user", inner)
+        self.assertIn("abandon_auth_dir", inner)
+        self.assertIn('token == b"user"', inner)
+        self.assertIn("auth.location", inner)
+        self.assertIn("VPNCTL_AUTH_ROOT", inner)
         self.assertNotIn("tr -d '\\r'", inner)
         self.assertNotIn('data.replace(b"\\r", b"")', inner)
         self.assertNotIn('chmod 600 "$kh" || die', inner)
@@ -341,6 +347,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
         sleeper = subprocess.Popen(["/bin/sleep", "30"])
         self.addCleanup(self.stop, sleeper)
         (state / "openvpn.pid").write_text(str(sleeper.pid))
+        (state / "auth.txt").write_text("user\nsecret\n")
+        (state / "client.ovpn").write_text("dev tun\n")
 
         result = self.run_inner("off", VPNCTL_STATE_DIR=str(state))
 
@@ -348,6 +356,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("not signaling", result.stderr)
         self.assert_no_kill()
         self.assertIsNone(sleeper.poll())
+        self.assertFalse((state / "openvpn.pid").exists())
+        self.assertFalse((state / "auth.txt").exists())
+        self.assertFalse((state / "client.ovpn").exists())
 
     def test_off_does_not_signal_a_lookalike_process(self) -> None:
         state = self.root / "state"
@@ -820,6 +831,481 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("VPN connected", result.stdout)
         self.assertEqual(auth.read_text(), "user\nsecret\n")
         self.assertEqual(stat.S_IMODE(auth.stat().st_mode), 0o600)
+
+    def test_drop_user_auth_file_is_outside_the_state_dir(self) -> None:
+        drop_uid = subprocess.check_output(["/usr/bin/id", "-u", "nobody"], text=True).strip()
+        me = subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip()
+        self.assertRegex(drop_uid, r"^[0-9]+$")
+        self.assertNotEqual(drop_uid, str(os.getuid()))
+        up = self.root / "tunnel-up"
+        _write_exec(
+            self.bin / "ip",
+            "#!/bin/sh\n"
+            "if [ -f \"${IP_UP_FILE:-}\" ]; then\n"
+            "  echo \"2: tun0 inet 10.8.0.2/32\"\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        _write_exec(self.bin / "openvpn", "#!/bin/sh\nexit 99\n")
+        _write_exec(
+            self.bin / "sudo",
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"${SUDO_LOG:?}\"\n"
+            "if [ \"$1\" = -n ]; then\n"
+            "  shift\n"
+            "fi\n"
+            "grant() {\n"
+            "  saved=\"\"\n"
+            "  if [ -d \"$1\" ] && [ ! -w \"$1\" ]; then\n"
+            "    saved=$(/usr/bin/stat -f '%OLp' \"$1\")\n"
+            "    chmod u+w \"$1\"\n"
+            "  fi\n"
+            "  printf '%s' \"$saved\"\n"
+            "}\n"
+            "restore() {\n"
+            "  if [ -n \"$2\" ]; then\n"
+            "    chmod \"$2\" \"$1\"\n"
+            "  fi\n"
+            "}\n"
+            "case \"$1\" in\n"
+            "  true|chown)\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  openvpn)\n"
+            "    pidf=\"\"\n"
+            "    logf=\"\"\n"
+            "    prev=\"\"\n"
+            "    for arg in \"$@\"; do\n"
+            "      if [ \"$prev\" = --writepid ]; then\n"
+            "        pidf=$arg\n"
+            "      elif [ \"$prev\" = --log ]; then\n"
+            "        logf=$arg\n"
+            "      fi\n"
+            "      prev=$arg\n"
+            "    done\n"
+            "    if [ -n \"$pidf\" ]; then\n"
+            "      printf '%s\\n' \"$$\" > \"$pidf\"\n"
+            "    fi\n"
+            "    if [ -n \"$logf\" ]; then\n"
+            "      printf '%s\\n' started > \"$logf\"\n"
+            "    fi\n"
+            "    : > \"${IP_UP_FILE:?}\"\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  install)\n"
+            "    shift\n"
+            "    is_dir=0\n"
+            "    mode=\"\"\n"
+            "    while [ $# -gt 0 ]; do\n"
+            "      case \"$1\" in\n"
+            "        -d) is_dir=1; shift ;;\n"
+            "        -o|-g) shift 2 ;;\n"
+            "        -m) mode=$2; shift 2 ;;\n"
+            "        --) shift; break ;;\n"
+            "        *) break ;;\n"
+            "      esac\n"
+            "    done\n"
+            "    if [ \"$is_dir\" = 1 ]; then\n"
+            "      parent=$(dirname \"$1\")\n"
+            "      saved=$(grant \"$parent\")\n"
+            "      mkdir -p -- \"$1\" || exit 1\n"
+            "      chmod \"$mode\" \"$1\" || exit 1\n"
+            "      restore \"$parent\" \"$saved\"\n"
+            "      exit 0\n"
+            "    fi\n"
+            "    cp -- \"$1\" \"$2\" || exit 1\n"
+            "    chmod \"$mode\" \"$2\" || exit 1\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  rm)\n"
+            "    shift\n"
+            "    [ \"$1\" = -f ] && shift\n"
+            "    [ \"$1\" = -- ] && shift\n"
+            "    rm -f -- \"$1\"\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  rmdir)\n"
+            "    shift\n"
+            "    [ \"$1\" = -- ] && shift\n"
+            "    parent=$(dirname \"$1\")\n"
+            "    saved=$(grant \"$parent\")\n"
+            "    rmdir -- \"$1\" 2>/dev/null || true\n"
+            "    restore \"$parent\" \"$saved\"\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  python3)\n"
+            "    exit 1\n"
+            "    ;;\n"
+            "esac\n"
+            "exit 99\n",
+        )
+        _write_exec(
+            self.bin / "stat",
+            "#!/bin/sh\n"
+            "fmt=\"\"\n"
+            "target=\"\"\n"
+            "if [ \"$1\" = -c ] || [ \"$1\" = -f ]; then\n"
+            "  fmt=$2\n"
+            "  target=$3\n"
+            "fi\n"
+            "if [ -n \"${AUTH_ROOT:-}\" ] && [ \"$fmt\" = %u ]; then\n"
+            "  case \"$target\" in\n"
+            "    \"$AUTH_ROOT\"/*)\n"
+            "      printf '%s\\n' \"${AUTH_STAT_UID}\"\n"
+            "      exit 0\n"
+            "      ;;\n"
+            "  esac\n"
+            "fi\n"
+            "exec /usr/bin/stat \"$@\"\n",
+        )
+
+        def connect(label: str, profile: str, **extra: str) -> subprocess.CompletedProcess[str]:
+            if up.exists():
+                up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            state = self.root / f"drop-{label}"
+            auth_root = self.root / f"root-{label}"
+            if extra.get("MAKE_ROOT", "1") == "1":
+                auth_root.mkdir()
+                auth_root.chmod(int(extra.get("ROOT_MODE", "0o711"), 8))
+            env = {
+                "VPNCTL_STATE_DIR": str(state),
+                "IP_UP_FILE": str(up),
+                "VPN_USERNAME": "user",
+                "VPN_PASSWORD": "secret",
+                "VPN_OVPN": profile,
+                "VPNCTL_AUTH_ROOT": extra.get("VPNCTL_AUTH_ROOT", str(auth_root)),
+                "AUTH_ROOT": extra.get("AUTH_ROOT", str(auth_root)),
+                "AUTH_STAT_UID": extra.get("AUTH_STAT_UID", drop_uid),
+            }
+            return self.run_inner("on", **env)
+
+        def relocated(label: str, root: Path | None = None) -> tuple[Path, Path, Path]:
+            state = self.root / f"drop-{label}"
+            auth_root = root or (self.root / f"root-{label}")
+            token = (state / "auth.location").read_text()
+            path = auth_root / token / "auth.txt"
+            return state, auth_root, path
+
+        def assert_no_entries(root: Path) -> None:
+            mode = stat.S_IMODE(root.stat().st_mode)
+            root.chmod(mode | 0o400)
+            try:
+                self.assertEqual(list(root.iterdir()), [])
+            finally:
+                root.chmod(mode)
+
+        remote = "dev tun\nremote vpn.example 1194\n"
+        with self.subTest(label="nobody"):
+            result = connect("nobody", "user nobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            state, auth_root, path = relocated("nobody")
+            config = (state / "client.ovpn").read_text()
+            self.assertIn("VPN connected", result.stdout)
+            self.assertRegex((state / "auth.location").read_text(), r"^[0-9a-f]{32}$")
+            self.assertEqual(stat.S_IMODE((state / "auth.location").stat().st_mode), 0o600)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertTrue(path.is_file(), result.stderr)
+            self.assertEqual(path.read_text(), "user\nsecret\n")
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
+            self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(auth_root.stat().st_mode), 0o711)
+            self.assertIn(str(path), config)
+            self.assertNotIn(str(state / "auth.txt"), config)
+            log = self.sudo_log.read_text()
+            self.assertIn("install -o nobody -m 400", log)
+            self.assertIn("install -d -o nobody -m 700", log)
+            self.assertNotIn("-m 711", log)
+            self.assert_no_kill()
+            up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                IP_UP_FILE=str(up),
+                VPNCTL_AUTH_ROOT=str(auth_root),
+                AUTH_ROOT=str(auth_root),
+                AUTH_STAT_UID=drop_uid,
+            )
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertIn("VPN disconnected", stopped.stdout)
+            self.assertFalse(path.exists())
+            self.assertFalse(path.parent.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertIn(f"rm -f -- {path}", self.sudo_log.read_text())
+            self.assertEqual(stat.S_IMODE(auth_root.stat().st_mode), 0o711)
+            self.assert_no_kill()
+
+        with self.subTest(label="proxy-password"):
+            profile = "<http-proxy-user-pass>\nuser nobody\n</http-proxy-user-pass>\n" + remote
+            result = connect("proxy", profile)
+            state = self.root / "drop-proxy"
+            auth_root = self.root / "root-proxy"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((state / "auth.txt").is_file())
+            self.assertEqual(stat.S_IMODE((state / "auth.txt").stat().st_mode), 0o600)
+            self.assertFalse((state / "auth.location").exists())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="proxy-then-user"):
+            profile = (
+                "<http-proxy-user-pass>\nuser nobody\n</http-proxy-user-pass>\n"
+                "user nobody\n" + remote
+            )
+            result = connect("after", profile)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("after")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="same-user"):
+            result = connect("self", f"user {me}\n" + remote)
+            state = self.root / "drop-self"
+            auth_root = self.root / "root-self"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((state / "auth.txt").is_file())
+            self.assertFalse((state / "auth.location").exists())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="last-wins"):
+            result = connect("last", f"user {me}\nuser nobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("last")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="last-wins-self"):
+            result = connect("last-self", f"user nobody\nuser {me}\n" + remote)
+            state = self.root / "drop-last-self"
+            auth_root = self.root / "root-last-self"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((state / "auth.txt").is_file())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="dashed"):
+            result = connect("dashed", "--user nobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("dashed")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="carriage-return"):
+            result = connect("cr", "user\rnobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("cr")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="form-feed"):
+            result = connect("ff", "user\fnobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("ff")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="bom"):
+            result = connect("bom", "\ufeffuser nobody\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("bom")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="group-only"):
+            result = connect("group", "group nobody\n" + remote)
+            state = self.root / "drop-group"
+            auth_root = self.root / "root-group"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((state / "auth.txt").is_file())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="extra-argument"):
+            result = connect("extra", "user nobody extra\n" + remote)
+            state = self.root / "drop-extra"
+            auth_root = self.root / "root-extra"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue((state / "auth.txt").is_file())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="missing-root"):
+            missing = self.root / "missing-root"
+            result = connect(
+                "missing",
+                "user nobody\n" + remote,
+                MAKE_ROOT="0",
+                VPNCTL_AUTH_ROOT=str(missing),
+                AUTH_ROOT=str(missing),
+            )
+            state = self.root / "drop-missing"
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("missing", missing)
+            self.assertTrue(path.is_file(), result.stderr)
+            self.assertEqual(stat.S_IMODE(missing.stat().st_mode), 0o711)
+            self.assertIn("install -d -o root -g root -m 711", self.sudo_log.read_text())
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="shared-root"):
+            result = connect("shared", "user nobody\n" + remote, ROOT_MODE="0o777")
+            state = self.root / "drop-shared"
+            auth_root = self.root / "root-shared"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a private traversable directory", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "client.ovpn").exists())
+            self.assertEqual(stat.S_IMODE(auth_root.stat().st_mode), 0o777)
+            self.assertEqual(list(auth_root.iterdir()), [])
+
+        with self.subTest(label="symlink-root"):
+            real = self.root / "real-auth"
+            real.mkdir()
+            link = self.root / "link-auth"
+            link.symlink_to(real, target_is_directory=True)
+            result = connect(
+                "link",
+                "user nobody\n" + remote,
+                MAKE_ROOT="0",
+                VPNCTL_AUTH_ROOT=str(link),
+            )
+            state = self.root / "drop-link"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("symlink", result.stderr)
+            self.assertEqual(list(real.iterdir()), [])
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="relative-root"):
+            result = connect(
+                "relative",
+                "user nobody\n" + remote,
+                MAKE_ROOT="0",
+                VPNCTL_AUTH_ROOT="relative/auth",
+            )
+            state = self.root / "drop-relative"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("absolute", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="dotdot-root"):
+            dotted = str(self.root / "auth" / ".." / "escaped")
+            result = connect(
+                "dotdot",
+                "user nobody\n" + remote,
+                MAKE_ROOT="0",
+                VPNCTL_AUTH_ROOT=dotted,
+            )
+            state = self.root / "drop-dotdot"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("absolute", result.stderr)
+            self.assertFalse((self.root / "escaped").exists())
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="bad-name"):
+            result = connect("bad", "user ../nobody\n" + remote)
+            state = self.root / "drop-bad"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local account name", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="missing-account"):
+            result = connect("missing-user", "user vpnctl_missing_user\n" + remote)
+            state = self.root / "drop-missing-user"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local account", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+
+        with self.subTest(label="wrong-owner"):
+            result = connect("owner", "user nobody\n" + remote, AUTH_STAT_UID="1")
+            state = self.root / "drop-owner"
+            auth_root = self.root / "root-owner"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("owner is not the profile user", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="foreign-pid-relocated"):
+            state = self.root / "drop-foreign"
+            auth_root = self.root / "root-foreign"
+            state.mkdir()
+            state.chmod(0o700)
+            auth_root.mkdir()
+            auth_root.chmod(0o711)
+            token = "a" * 32
+            planted = auth_root / token
+            planted.mkdir()
+            planted.chmod(0o700)
+            secret = planted / "auth.txt"
+            secret.write_text("user\nsecret\n")
+            secret.chmod(0o400)
+            (state / "auth.location").write_text(token)
+            (state / "auth.txt").write_text("user\nsecret\n")
+            (state / "client.ovpn").write_text("dev tun\n")
+            sleeper = subprocess.Popen(["/bin/sleep", "30"])
+            self.addCleanup(self.stop, sleeper)
+            (state / "openvpn.pid").write_text(str(sleeper.pid))
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                IP_UP_FILE=str(up),
+                VPNCTL_AUTH_ROOT=str(auth_root),
+                AUTH_ROOT=str(auth_root),
+                AUTH_STAT_UID=drop_uid,
+            )
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertIn("not signaling", stopped.stderr)
+            self.assertIsNone(sleeper.poll())
+            self.assert_no_kill()
+            self.assertFalse(secret.exists())
+            self.assertFalse(planted.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "client.ovpn").exists())
+            self.assertFalse((state / "openvpn.pid").exists())
+
+        with self.subTest(label="malformed-location"):
+            state = self.root / "drop-malformed"
+            auth_root = self.root / "root-malformed"
+            state.mkdir()
+            state.chmod(0o700)
+            auth_root.mkdir()
+            auth_root.chmod(0o711)
+            token = "b" * 32
+            planted = auth_root / token
+            planted.mkdir()
+            secret = planted / "auth.txt"
+            secret.write_text("user\nsecret\n")
+            (state / "auth.location").write_text(token + "\n")
+            if up.exists():
+                up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                VPNCTL_AUTH_ROOT=str(auth_root),
+                AUTH_ROOT=str(auth_root),
+                AUTH_STAT_UID=drop_uid,
+            )
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertIn("unexpected auth location", stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), token + "\n")
+            self.assertFalse(self.sudo_log.exists())
+
+        with self.subTest(label="location-symlink"):
+            state = self.root / "drop-loc-link"
+            state.mkdir()
+            state.chmod(0o700)
+            target = state / "not-a-token"
+            target.write_text("keep\n")
+            (state / "auth.location").symlink_to(target)
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                VPNCTL_AUTH_ROOT=str(self.root / "unused-auth"),
+            )
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertIn("symlink", stopped.stderr)
+            self.assertEqual(target.read_text(), "keep\n")
+            self.assertTrue((state / "auth.location").is_symlink())
 
     def test_known_hosts_append_keeps_a_record_without_a_newline(self) -> None:
         other, _fingerprint = self._public_line("other.example")
