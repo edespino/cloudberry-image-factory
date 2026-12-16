@@ -282,31 +282,77 @@ PY
 }
 
 attach_auth_user_pass() {
-  # Write the auth path as filesystem bytes. A strict UTF-8 encode
-  # rejects a non-UTF-8 state directory, and then OpenVPN never starts.
+  # Quote the auth path. OpenVPN splits an unquoted space into another
+  # parameter, and a bare directive with only a comment still prompts.
   python3 - "$VPN_CONFIG_FILE" "$VPN_AUTH_FILE" <<'PY'
 import os
 import sys
 path, auth = sys.argv[1], sys.argv[2]
+
+def quote_openvpn_arg(raw):
+    if not raw or b"\n" in raw or b"\r" in raw or b"\x00" in raw:
+        raise SystemExit(1)
+    # Single quotes take bytes literally, including a non-UTF-8 path.
+    if b"'" not in raw:
+        return b"'" + raw + b"'"
+    out = bytearray(b'"')
+    for byte in raw:
+        if byte in b'\\" \t':
+            out.append(ord("\\"))
+        out.append(byte)
+    out.append(ord('"'))
+    return bytes(out)
+
+def openvpn_params(line):
+    params = []
+    i = 0
+    n = len(line)
+    while i < n:
+        while i < n and line[i] in b" \t":
+            i += 1
+        if i >= n or line[i] in b"#;":
+            break
+        buf = bytearray()
+        quote = line[i]
+        if quote in b"'\"":
+            i += 1
+            while i < n and line[i] != quote:
+                if quote == ord('"') and line[i] == ord("\\") and i + 1 < n:
+                    i += 1
+                buf.append(line[i])
+                i += 1
+            if i < n and line[i] == quote:
+                i += 1
+            params.append(bytes(buf))
+            continue
+        while i < n and line[i] not in b" \t":
+            if line[i] == ord("\\") and i + 1 < n:
+                i += 1
+            buf.append(line[i])
+            i += 1
+        params.append(bytes(buf))
+    return params
+
 with open(path, "rb") as handle:
     data = handle.read()
+data = data.replace(b"\r", b"")
 if data and not data.endswith(b"\n"):
     data += b"\n"
 lines = data.split(b"\n")[:-1]
 out = []
 seen = False
-auth_b = os.fsencode(auth)
+quoted = quote_openvpn_arg(os.fsencode(auth))
 for line in lines:
-    parts = line.split()
-    if parts[:1] == [b"auth-user-pass"] and len(parts) == 1:
-        out.append(b"auth-user-pass " + auth_b)
+    params = openvpn_params(line)
+    if params[:1] == [b"auth-user-pass"] and len(params) == 1:
+        out.append(b"auth-user-pass " + quoted)
         seen = True
     else:
         out.append(line)
-        if parts[:1] == [b"auth-user-pass"]:
+        if params[:1] == [b"auth-user-pass"]:
             seen = True
 if not seen:
-    out.append(b"auth-user-pass " + auth_b)
+    out.append(b"auth-user-pass " + quoted)
 payload = b"\n".join(out) + b"\n"
 fd = os.open(path, os.O_WRONLY)
 try:
@@ -526,9 +572,10 @@ install_gitlab_host_trust() {
   elif [[ -L "$kh" ]]; then
     die "refusing known_hosts"
   fi
-  # O_CREAT|O_APPEND creates without truncating and writes at the
-  # current end. A saved offset overwrites a concurrent append, and a
-  # truncating create erases a file that appears after the check.
+  # O_CREAT|O_APPEND creates without truncating. The same write
+  # carries a leading newline, so a concurrent partial record is not
+  # joined to the GitLab line. A saved "already ends in newline"
+  # decision would make ssh-keygen -F miss the host.
   # Called from if !, so set -e is off and a failed write returns.
   if ! python3 - "$kh" "$supplied" <<'PY'
 import os
@@ -541,15 +588,7 @@ if b"\n" in line or not line:
     raise SystemExit(1)
 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
 try:
-    needs_nl = False
-    if os.path.getsize(path):
-        rd = os.open(path, os.O_RDONLY)
-        try:
-            os.lseek(rd, -1, os.SEEK_END)
-            needs_nl = os.read(rd, 1) != b"\n"
-        finally:
-            os.close(rd)
-    payload = (b"\n" if needs_nl else b"") + line + b"\n"
+    payload = b"\n" + line + b"\n"
     if os.write(fd, payload) != len(payload):
         raise SystemExit(1)
 finally:

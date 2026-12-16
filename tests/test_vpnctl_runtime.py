@@ -179,6 +179,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("os.fsencode(auth)", inner)
         self.assertNotIn("part.decode", inner)
         self.assertIn("os.O_CREAT | os.O_APPEND", inner)
+        self.assertIn('payload = b"\\n" + line + b"\\n"', inner)
+        self.assertNotIn("needs_nl", inner)
+        self.assertIn("quote_openvpn_arg", inner)
         self.assertNotIn("os.O_TRUNC", inner)
         self.assertNotIn('open(path, "r+b")', inner)
         self.assertNotIn('open(path, "wb")', inner)
@@ -556,7 +559,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
 
         known = self.home / ".ssh/known_hosts"
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o600)
         self.assertFalse(self.keyscan_log.exists(), result.stderr)
         self.assertFalse(self.keygen_log.exists())
@@ -615,7 +618,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
 
         known = self.home / ".ssh/known_hosts"
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertNotIn("10.9.9.9", known.read_text())
         self.assertFalse(self.keygen_log.exists())
 
@@ -668,7 +671,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         known = self.home / ".ssh/known_hosts"
         self.assertEqual(from_file.returncode, 0, from_file.stdout + from_file.stderr)
         self.assertIn("Already connected", from_file.stdout)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertFalse(self.keyscan_log.exists(), from_file.stderr)
         self.assertNotIn("openvpn not installed", from_file.stderr)
         known.unlink()
@@ -682,7 +685,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(from_pin.returncode, 0, from_pin.stdout + from_pin.stderr)
         self.assertIn("Already connected", from_pin.stdout)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertNotIn("10.9.9.9", known.read_text())
         self.assertTrue(self.keyscan_log.exists(), from_pin.stderr)
 
@@ -775,57 +778,60 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertEqual(known.read_bytes(), original)
         self.assertNotIn(line, known.read_text())
 
-    def test_known_hosts_append_keeps_bytes_added_after_the_tail_read(self) -> None:
+    def test_known_hosts_append_separates_a_partial_concurrent_record(self) -> None:
         text = INNER.read_text()
         marker = "python3 - \"$kh\" \"$supplied\" <<'PY'\n"
         start = text.index(marker) + len(marker)
         script = text[start:text.index("\nPY\n", start)]
         line, _fingerprint = self._public_line("gitlab.example")
-        concurrent = b"concurrent.example ssh-ed25519 AAAACONCURRENT\n"
+        partial, _fingerprint = self._public_line("partial.example")
+        partial_b = partial.encode("utf-8")
+        line_b = line.encode("utf-8")
         ssh_dir = self.home / ".ssh"
         ssh_dir.mkdir(mode=0o700)
         known = ssh_dir / "known_hosts"
-        real_read = os.read
         real_open = os.open
         real_write = os.write
 
-        def run(original: bytes) -> bytes:
-            known.write_bytes(original)
-            state = {"done": False}
+        def lookup(host: str) -> int:
+            result = subprocess.run(
+                ["/usr/bin/ssh-keygen", "-F", host, "-f", str(known)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result.returncode
 
-            def read(fd: int, n: int) -> bytes:
-                data = real_read(fd, n)
-                if not state["done"]:
-                    state["done"] = True
-                    extra = real_open(str(known), os.O_WRONLY | os.O_APPEND)
-                    try:
-                        if real_write(extra, concurrent) != len(concurrent):
-                            raise OSError("short concurrent write")
-                    finally:
-                        os.close(extra)
-                return data
+        known.write_bytes(b"old.example ssh-ed25519 AAAOLD\n")
+        state = {"done": False}
 
-            with unittest.mock.patch("os.read", read), unittest.mock.patch.object(
-                sys, "argv", ["append", str(known), line]
-            ):
-                exec(compile(script, "append_known_host", "exec"), {"__name__": "append"})
-            return known.read_bytes()
+        def write(fd: int, data: bytes) -> int:
+            if not state["done"]:
+                state["done"] = True
+                extra = real_open(str(known), os.O_WRONLY | os.O_APPEND)
+                try:
+                    if real_write(extra, partial_b) != len(partial_b):
+                        raise OSError("short concurrent write")
+                finally:
+                    os.close(extra)
+            return real_write(fd, data)
 
-        missing_nl = run(b"old.example ssh-ed25519 AAAOLD")
-        self.assertTrue(missing_nl.startswith(b"old.example ssh-ed25519 AAAOLD"))
-        self.assertIn(concurrent, missing_nl)
-        self.assertIn(line.encode("utf-8") + b"\n", missing_nl)
-
-        with_nl = run(b"old.example ssh-ed25519 AAAOLD\n")
-        self.assertIn(b"old.example ssh-ed25519 AAAOLD\n", with_nl)
-        self.assertIn(concurrent, with_nl)
-        self.assertTrue(with_nl.endswith(line.encode("utf-8") + b"\n"))
+        with unittest.mock.patch("os.write", write), unittest.mock.patch.object(
+            sys, "argv", ["append", str(known), line]
+        ):
+            exec(compile(script, "append_known_host", "exec"), {"__name__": "append"})
+        data = known.read_bytes()
+        self.assertNotIn(partial_b + line_b, data)
+        self.assertIn(b"\n" + partial_b + b"\n" + line_b + b"\n", data)
+        self.assertEqual(lookup("gitlab.example"), 0)
+        self.assertEqual(lookup("partial.example"), 0)
 
         known.unlink()
         with unittest.mock.patch.object(sys, "argv", ["append", str(known), line]):
             exec(compile(script, "append_known_host", "exec"), {"__name__": "append"})
-        self.assertEqual(known.read_bytes(), line.encode("utf-8") + b"\n")
+        self.assertEqual(known.read_bytes(), b"\n" + line_b + b"\n")
         self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o600)
+        self.assertEqual(lookup("gitlab.example"), 0)
 
     def test_auth_directive_keeps_non_utf8_path_bytes(self) -> None:
         text = INNER.read_text()
@@ -834,11 +840,14 @@ class VpnctlRuntimeTests(unittest.TestCase):
         script = text[start:text.index("\nPY\n", start)]
         auth = "/var/state/" + "\udcff" + "/auth.txt"
         auth_b = os.fsencode(auth)
+        quoted = b"auth-user-pass '" + auth_b + b"'\n"
         config = self.root / "client.ovpn"
         cases = {
             "bare": b"client\nauth-user-pass\n",
             "missing": b"client\n",
             "bare-no-newline": b"client\nauth-user-pass",
+            "hash-comment": b"client\nauth-user-pass # comment\n",
+            "semicolon-comment": b"client\nauth-user-pass ; note\n",
         }
         for label, body in cases.items():
             with self.subTest(label=label):
@@ -846,16 +855,30 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
                     exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
                 data = config.read_bytes()
-                self.assertIn(b"auth-user-pass " + auth_b + b"\n", data)
+                self.assertIn(quoted, data)
                 self.assertEqual(data.count(b"auth-user-pass "), 1)
-                self.assertIn(b"\xff", data)
+                self.assertNotIn(b"auth-user-pass " + auth_b + b"\n", data)
 
-        config.write_bytes(b"client\nauth-user-pass /other/auth.txt\n")
+        spaced = "/var/state/" + "\udcff" + " dir/auth.txt"
+        spaced_b = os.fsencode(spaced)
+        config.write_bytes(b"client\n")
+        with unittest.mock.patch.object(sys, "argv", ["attach", str(config), spaced]):
+            exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+        self.assertIn(b"auth-user-pass '" + spaced_b + b"'\n", config.read_bytes())
+
+        quoted_path = "/var/o'brien/my auth"
+        config.write_bytes(b"client\n")
+        with unittest.mock.patch.object(sys, "argv", ["attach", str(config), quoted_path]):
+            exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+        self.assertIn(b'auth-user-pass "/var/o\'brien/my\\ auth"\n', config.read_bytes())
+
+        config.write_bytes(b"client\nauth-user-pass /other/auth.txt # comment\n")
         with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
             exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
         data = config.read_bytes()
-        self.assertIn(b"auth-user-pass /other/auth.txt\n", data)
+        self.assertIn(b"auth-user-pass /other/auth.txt # comment\n", data)
         self.assertNotIn(auth_b, data)
+        self.assertEqual(data.count(b"auth-user-pass "), 1)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()
@@ -943,7 +966,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("Already connected", from_file.stdout)
         self.assertIn("VERIFY OK", from_file.stdout)
         self.assertNotIn("missing VPN secrets", from_file.stderr)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertFalse(self.keyscan_log.exists(), from_file.stderr)
         known.unlink()
 
@@ -957,7 +980,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertEqual(from_pin.returncode, 0, from_pin.stdout + from_pin.stderr)
         self.assertIn("Already connected", from_pin.stdout)
         self.assertNotIn("missing VPN secrets", from_pin.stderr)
-        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(known.read_text(), "\n" + line + "\n")
         self.assertNotIn("10.9.9.9", known.read_text())
         self.assertTrue(self.keyscan_log.exists(), from_pin.stderr)
 
