@@ -277,6 +277,8 @@ try:
             raise SystemExit(1)
         try:
             nxt = os.open(part, flags, dir_fd=fd)
+        except FileNotFoundError:
+            raise SystemExit(0)
         except OSError:
             raise SystemExit(1)
         os.close(fd)
@@ -375,14 +377,68 @@ remove_vpn_secrets() {
   rm -f "$loc"
 }
 
-# Pin the pid, confirm it is this vpnctl OpenVPN, then signal that same process.
-signal_our_openvpn() {
-  local pid="$1" how="$2"
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-  [[ "$how" == TERM || "$how" == KILL ]] || return 1
+# Exit 0 when every component is a real directory. Exit 2 when a component
+# is missing. Exit 1 when a component is a symlink. install follows a symlink
+# ancestor, and cleanup will not, so refuse before creating anything.
+auth_root_nofollow() {
   sudo -n python3 -c '
-import os, signal, sys
-pid_s, how, config, pidfile = sys.argv[1:]
+# walk-auth-root
+import os, sys
+parent = sys.argv[1]
+if not parent.startswith("/") or parent.endswith("/") or "\0" in parent:
+    raise SystemExit(1)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+try:
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+except OSError:
+    raise SystemExit(1)
+try:
+    parts = [part for part in parent.split("/") if part != ""]
+    if not parts:
+        raise SystemExit(1)
+    for part in parts:
+        if part == "." or part == "..":
+            raise SystemExit(1)
+        try:
+            nxt = os.open(part, flags, dir_fd=fd)
+        except FileNotFoundError:
+            raise SystemExit(2)
+        except OSError:
+            raise SystemExit(1)
+        os.close(fd)
+        fd = nxt
+finally:
+    os.close(fd)
+' "$1"
+}
+
+auth_root_prepare() {
+  local parent="$1" status=0
+  auth_root_nofollow "$parent" || status=$?
+  if [[ "$status" -eq 0 ]]; then
+    return 0
+  fi
+  if [[ "$status" -ne 2 ]]; then
+    echo "ERROR: refusing auth root symlink" >&2
+    return 1
+  fi
+  sudo -n install -d -o root -g root -m 711 -- "$parent" || return 1
+  status=0
+  auth_root_nofollow "$parent" || status=$?
+  if [[ "$status" -ne 0 ]]; then
+    echo "ERROR: refusing auth root symlink" >&2
+    return 1
+  fi
+}
+
+# Hold one pidfd from the check through escalation. A later open of the
+# numeric pid can name a replacement process.
+signal_our_openvpn() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  sudo -n python3 -c '
+import os, signal, sys, time
+pid_s, config, pidfile = sys.argv[1:]
 try:
     pid = int(pid_s)
 except ValueError:
@@ -428,11 +484,20 @@ try:
         and paired(b"--writepid", pidfile_b)
     ):
         raise SystemExit(1)
-    sig = signal.SIGTERM if how == "TERM" else signal.SIGKILL
-    signal.pidfd_send_signal(pidfd, sig)
+    signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+    for _ in range(10):
+        try:
+            signal.pidfd_send_signal(pidfd, 0)
+        except OSError:
+            raise SystemExit(0)
+        time.sleep(0.5)
+    try:
+        signal.pidfd_send_signal(pidfd, signal.SIGKILL)
+    except OSError:
+        pass
 finally:
     os.close(pidfd)
-' "$pid" "$how" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
+' "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
 }
 
 vpn_off() {
@@ -441,16 +506,7 @@ vpn_off() {
     local pid
     pid="$(tr -cd '0-9' < "$VPN_PID_FILE" 2>/dev/null || true)"
     if [[ -n "${pid:-}" ]]; then
-      if signal_our_openvpn "$pid" TERM; then
-        local _
-        for _ in $(seq 1 10); do
-          pid_is_our_openvpn "$pid" || break
-          sleep 0.5
-        done
-        if pid_is_our_openvpn "$pid"; then
-          signal_our_openvpn "$pid" KILL || true
-        fi
-      elif process_exists "$pid"; then
+      if ! signal_our_openvpn "$pid" && process_exists "$pid"; then
         # The pid belongs to someone else. Do not signal it, but do not
         # leave the credential file from the crashed OpenVPN behind.
         echo "ERROR: pid ${pid} is not the vpnctl OpenVPN process; not signaling" >&2
@@ -980,9 +1036,7 @@ PY
     echo "ERROR: refusing auth root symlink" >&2
     return 1
   fi
-  if [[ ! -e "$parent" ]]; then
-    sudo -n install -d -o root -g root -m 711 -- "$parent" || return 1
-  fi
+  auth_root_prepare "$parent" || return 1
   if [[ -L "$parent" || ! -d "$parent" ]]; then
     echo "ERROR: auth root is not a directory" >&2
     return 1
