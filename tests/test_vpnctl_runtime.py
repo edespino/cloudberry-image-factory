@@ -185,7 +185,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn('b"--auth-user-pass"', inner)
         self.assertIn('b" \\t\\n\\v\\f\\r"', inner)
         self.assertIn('b"\\xef\\xbb\\xbf"', inner)
-        self.assertIn('b"</auth-user-pass>"', inner)
+        self.assertIn('b"</" + name + b">"', inner)
+        self.assertNotIn("Auth file not needed", inner)
+        self.assertEqual(inner.count('rm -f "$VPN_AUTH_FILE"'), 2)
         self.assertNotIn("tr -d '\\r'", inner)
         self.assertNotIn('data.replace(b"\\r", b"")', inner)
         self.assertNotIn('chmod 600 "$kh" || die', inner)
@@ -756,6 +758,69 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertFalse(self.sudo_log.exists())
         self.assertFalse(self.keyscan_log.exists())
 
+    def test_up_tunnel_keeps_auth_file_for_renegotiation(self) -> None:
+        state = self.root / "fresh-state"
+        up = self.root / "tunnel-up"
+        _write_exec(
+            self.bin / "ip",
+            "#!/bin/sh\n"
+            "if [ -f \"${IP_UP_FILE:-}\" ]; then\n"
+            "  echo \"2: tun0 inet 10.8.0.2/32\"\n"
+            "fi\n"
+            "exit 0\n",
+        )
+        _write_exec(self.bin / "openvpn", "#!/bin/sh\nexit 99\n")
+        _write_exec(
+            self.bin / "sudo",
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"${SUDO_LOG:?}\"\n"
+            "if [ \"$1\" = -n ]; then\n"
+            "  shift\n"
+            "fi\n"
+            "case \"$1\" in\n"
+            "  true|chown)\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "  openvpn)\n"
+            "    pidf=\"\"\n"
+            "    logf=\"\"\n"
+            "    prev=\"\"\n"
+            "    for arg in \"$@\"; do\n"
+            "      if [ \"$prev\" = --writepid ]; then\n"
+            "        pidf=$arg\n"
+            "      elif [ \"$prev\" = --log ]; then\n"
+            "        logf=$arg\n"
+            "      fi\n"
+            "      prev=$arg\n"
+            "    done\n"
+            "    if [ -n \"$pidf\" ]; then\n"
+            "      printf '%s\\n' \"$$\" > \"$pidf\"\n"
+            "    fi\n"
+            "    if [ -n \"$logf\" ]; then\n"
+            "      printf '%s\\n' started > \"$logf\"\n"
+            "    fi\n"
+            "    : > \"${IP_UP_FILE:?}\"\n"
+            "    exit 0\n"
+            "    ;;\n"
+            "esac\n"
+            "exit 99\n",
+        )
+
+        result = self.run_inner(
+            "on",
+            VPNCTL_STATE_DIR=str(state),
+            IP_UP_FILE=str(up),
+            VPN_USERNAME="user",
+            VPN_PASSWORD="secret",
+            VPN_OVPN="dev tun\nremote vpn.example 1194\n",
+        )
+
+        auth = state / "auth.txt"
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("VPN connected", result.stdout)
+        self.assertEqual(auth.read_text(), "user\nsecret\n")
+        self.assertEqual(stat.S_IMODE(auth.stat().st_mode), 0o600)
+
     def test_known_hosts_append_keeps_a_record_without_a_newline(self) -> None:
         other, _fingerprint = self._public_line("other.example")
         line, _fingerprint = self._public_line("gitlab.example")
@@ -966,6 +1031,29 @@ class VpnctlRuntimeTests(unittest.TestCase):
         with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
             exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
         self.assertEqual(config.read_bytes(), b"client\r\n" + quoted)
+
+        foreign = {
+            "proxy-password": (
+                b"<http-proxy-user-pass>\nproxy-user\n<auth-user-pass>\n"
+                b"</http-proxy-user-pass>\nauth-user-pass\n"
+            ),
+            "proxy-only": (
+                b"<http-proxy-user-pass>\nproxy-user\n<auth-user-pass>\n"
+                b"</http-proxy-user-pass>\n"
+            ),
+            "ca-line": b"<ca>\nauth-user-pass /not-a-directive\n</ca>\nauth-user-pass\n",
+        }
+        for label, body in foreign.items():
+            with self.subTest(label=label):
+                config.write_bytes(body)
+                with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+                    exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+                data = config.read_bytes()
+                if body.endswith(b"auth-user-pass\n"):
+                    expect = body[: -len(b"auth-user-pass\n")] + quoted
+                else:
+                    expect = body + quoted
+                self.assertEqual(data, expect)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()

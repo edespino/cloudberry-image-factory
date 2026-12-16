@@ -349,25 +349,23 @@ def without_doubledash(token):
         return token[2:]
     return token
 
-def is_inline_auth_open(params):
-    # <auth-user-pass> is that directive with the credentials inline.
+def inline_tag_name(params):
+    # Any single token <tag> starts an inline file. The lines that follow
+    # are file content, not directives, until the matching closer.
     if len(params) != 1:
-        return False
+        return None
     token = without_doubledash(params[0])
-    return (
-        len(token) >= 3
-        and token.startswith(b"<")
-        and token.endswith(b">")
-        and token[1:-1] == b"auth-user-pass"
-    )
+    if len(token) >= 2 and token.startswith(b"<") and token.endswith(b">"):
+        return token[1:-1]
+    return None
 
-def is_inline_auth_close(line):
+def is_inline_close(line, name):
     # The closer matches after leading whitespace, as a prefix, like strncmp.
     i = 0
     n = len(line)
     while i < n and line[i] in space:
         i += 1
-    close = b"</auth-user-pass>"
+    close = b"</" + name + b">"
     return line.startswith(close, i)
 
 with open(path, "rb") as handle:
@@ -377,23 +375,26 @@ if data and not data.endswith(b"\n"):
 lines = data.split(b"\n")[:-1]
 out = []
 seen = False
-in_inline_auth = False
+inline_name = None
 quoted = quote_openvpn_arg(os.fsencode(auth))
 # OpenVPN ignores a UTF-8 BOM only on the first line of the file.
 bom = b"\xef\xbb\xbf"
 for index, line in enumerate(lines):
-    if in_inline_auth:
+    if inline_name is not None:
         out.append(line)
-        if is_inline_auth_close(line):
-            in_inline_auth = False
+        if is_inline_close(line, inline_name):
+            inline_name = None
         continue
     parsed = line[3:] if index == 0 and line.startswith(bom) else line
     params = openvpn_params(parsed)
-    if is_inline_auth_open(params):
-        # A later auth-user-pass file would override the inline credentials.
+    name = inline_tag_name(params)
+    if name is not None:
+        # Only <auth-user-pass> supplies VPN credentials. A password of
+        # that text inside another block must not hide a later directive.
         out.append(line)
-        seen = True
-        in_inline_auth = True
+        if name == b"auth-user-pass":
+            seen = True
+        inline_name = name
         continue
     if params and is_auth_user_pass(params[0]) and len(params) == 1:
         out.append(b"auth-user-pass " + quoted)
@@ -712,8 +713,9 @@ vpn_on() {
         vpn_off >/dev/null 2>&1 || true
         return 1
       fi
-      # Auth file not needed after tunnel is up
-      rm -f "$VPN_AUTH_FILE"
+      # Keep auth.txt until disconnect. With auth-nocache and no server
+      # auth token, OpenVPN purges the password and reads this file again
+      # at TLS renegotiation.
       return 0
     fi
     # Early fail if our openvpn died
