@@ -335,6 +335,19 @@ class Scan:
                 self.phase = "skip"
                 self._skip(byte)
                 return
+            # An assignment name is only letters, digits, and '_'.
+            # A quote, '$', or backslash here belongs to a command word.
+            # Track it from this byte so a newline inside the quote does
+            # not reset the scanner and replace the real auth root.
+            if not (
+                48 <= byte <= 57
+                or 65 <= byte <= 90
+                or 97 <= byte <= 122
+                or byte == 95
+            ):
+                self.phase = "skip"
+                self._skip(byte)
+                return
             self.key.append(byte)
             return
         if self.phase == "tail":
