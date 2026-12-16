@@ -22,9 +22,10 @@ WORLD_OPEN_CIDR = re.compile(r'(?<![0-9A-Fa-f:.])(?:0\.0\.0\.0/0|::/0)(?![0-9])'
 
 PROVISIONER_HEADER = re.compile(r'\bprovisioner\s+"[^"]+"\s*\{')
 PROVISIONER_SCRIPT = re.compile(r'(?m)^\s*script\s*=\s*"([^"]*)"')
-# ssh-keygen -R removes a known_hosts entry. Any other flag is treated as
-# key generation and stays limited to the first-boot installer.
-SSH_KEYGEN_OTHER = re.compile(r"(?<![\w-])ssh-keygen\s+-(?!R\b)")
+# ssh-keygen -R removes a known_hosts entry. ssh-keygen -F looks up a host
+# and does not write a key. Any other flag is treated as key generation
+# and stays limited to the first-boot installer.
+SSH_KEYGEN_OTHER = re.compile(r"(?<![\w-])ssh-keygen\s+-(?!R\b|F\b)")
 SSH_KEYGEN_GENERATE = re.compile(
     r"(?<![\w-])ssh-keygen\b[^\n]*\s-(?:t|b|N|C|q)\b"
 )
@@ -230,10 +231,13 @@ class PackerTemplateSecurityTests(unittest.TestCase):
     def test_images_bake_no_ssh_key_pairs(self) -> None:
         # A key generated at build time is shared by every instance. Only the
         # first-boot unit installer may generate a key. ssh-keygen -R drops a
-        # known_hosts line and is allowed in any script. Nothing may carry
-        # private-key material.
+        # known_hosts line. ssh-keygen -F only looks up a host. Nothing may
+        # carry private-key material.
         self.assertIsNone(SSH_KEYGEN_OTHER.search('ssh-keygen -R "$GITLAB_HOST"'))
         self.assertIsNone(SSH_KEYGEN_GENERATE.search('ssh-keygen -R "$GITLAB_HOST"'))
+        self.assertIsNone(SSH_KEYGEN_OTHER.search('ssh-keygen -F "$GITLAB_HOST" -f "$file"'))
+        self.assertIsNone(SSH_KEYGEN_GENERATE.search('ssh-keygen -F "$GITLAB_HOST" -f "$file"'))
+        self.assertIsNotNone(SSH_KEYGEN_OTHER.search("ssh-keygen -H -f known_hosts"))
         self.assertIsNotNone(SSH_KEYGEN_OTHER.search('ssh-keygen -q -t ed25519 -N ""'))
         self.assertIsNotNone(SSH_KEYGEN_GENERATE.search("ssh-keygen -R host -t ed25519"))
         allowed = {"vm-images/common/scripts/system_add_dbadmin_ssh_keygen.sh"}

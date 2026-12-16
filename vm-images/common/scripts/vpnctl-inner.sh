@@ -78,9 +78,11 @@ ensure_private_dir() {
   fi
   owner="$(file_owner "$dir")" || die "cannot stat state dir"
   [[ "$owner" == "$(id -u)" ]] || die "refusing state dir (owner uid mismatch)"
-  chmod 700 "$dir" || die "cannot set state dir mode 700"
   mode="$(file_mode "$dir")" || die "cannot stat state dir"
-  [[ "$mode" == "700" ]] || die "state dir mode is ${mode}; require 700"
+  mode=$((10#$mode))
+  # Do not chmod an existing directory into acceptance. A shared directory
+  # can hold files planted before the mode change.
+  [[ "$mode" -eq 700 ]] || die "refusing state dir (mode ${mode}; require 700)"
 }
 
 init_state() {
@@ -161,32 +163,35 @@ process_exists() {
 }
 
 pid_is_our_openvpn() {
-  local pid="$1" cmd=""
+  local pid="$1" exe comm
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-  if [[ -r "/proc/${pid}/cmdline" ]]; then
-    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
-  fi
-  if [[ -z "$cmd" ]]; then
-    cmd="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
-  fi
-  [[ -n "$cmd" ]] || return 1
-  case "$cmd" in
-    *openvpn*) ;;
-    *) return 1 ;;
-  esac
-  case "$cmd" in
-    *"--daemon vpnctl"*) ;;
-    *) return 1 ;;
-  esac
-  case "$cmd" in
-    *"--config ${VPN_CONFIG_FILE}"*) ;;
-    *) return 1 ;;
-  esac
-  case "$cmd" in
-    *"--writepid ${VPN_PID_FILE}"*) ;;
-    *) return 1 ;;
-  esac
-  return 0
+  [[ -r "/proc/${pid}/cmdline" && -e "/proc/${pid}/exe" && -r "/proc/${pid}/comm" ]] || return 1
+  exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
+  exe="${exe% (deleted)}"
+  [[ "$(basename "$exe")" == "openvpn" ]] || return 1
+  comm="$(tr -d '[:space:]' < "/proc/${pid}/comm" 2>/dev/null || true)"
+  [[ "$comm" == "openvpn" ]] || return 1
+  python3 - "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE" <<'PY'
+import os, sys
+pid, config, pidfile = sys.argv[1:]
+raw = open("/proc/%s/cmdline" % pid, "rb").read()
+args = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+if not args or os.path.basename(args[0]) != "openvpn":
+    raise SystemExit(1)
+
+def paired(flag, value):
+    return any(
+        args[index] == flag and index + 1 < len(args) and args[index + 1] == value
+        for index in range(len(args) - 1)
+    )
+
+if not (
+    paired("--config", config)
+    and paired("--daemon", "vpnctl")
+    and paired("--writepid", pidfile)
+):
+    raise SystemExit(1)
+PY
 }
 
 vpn_off() {
@@ -248,7 +253,43 @@ materialize_ovpn_config() {
     echo "ERROR: need VPN_OVPN (raw .ovpn) or VPN_CONFIG_BASE64" >&2
     return 1
   fi
+  python3 - "$VPN_CONFIG_FILE" <<'PY'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+if data and not data.endswith(b"\n"):
+    with open(path, "ab") as handle:
+        handle.write(b"\n")
+PY
   chmod 600 "$VPN_CONFIG_FILE"
+}
+
+attach_auth_user_pass() {
+  python3 - "$VPN_CONFIG_FILE" "$VPN_AUTH_FILE" <<'PY'
+import sys
+path, auth = sys.argv[1], sys.argv[2]
+data = open(path, "rb").read()
+if data and not data.endswith(b"\n"):
+    data += b"\n"
+text = data.decode("utf-8", "replace")
+lines = text.splitlines()
+out = []
+seen = False
+for line in lines:
+    parts = line.split()
+    if parts[:1] == ["auth-user-pass"] and len(parts) == 1:
+        out.append("auth-user-pass " + auth)
+        seen = True
+    else:
+        out.append(line)
+        if parts[:1] == ["auth-user-pass"]:
+            seen = True
+if not seen:
+    out.append("auth-user-pass " + auth)
+payload = "\n".join(out) + "\n"
+with open(path, "w", encoding="utf-8", newline="\n") as handle:
+    handle.write(payload)
+PY
 }
 
 require_gitlab_host() {
@@ -259,7 +300,7 @@ require_gitlab_host() {
 known_hosts_has_host() {
   local file="$1" host="$2"
   [[ -f "$file" && ! -L "$file" ]] || return 1
-  python3 - "$file" "$host" <<'PY'
+  if python3 - "$file" "$host" <<'PY'
 import sys
 path, host = sys.argv[1], sys.argv[2]
 wanted = {host, "[%s]:22" % host}
@@ -283,6 +324,12 @@ with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 raise SystemExit(0)
 raise SystemExit(1)
 PY
+  then
+    return 0
+  fi
+  # Hashed known_hosts lines are not plain text. -F looks up a host and
+  # does not write the file.
+  ssh-keygen -F "$host" -f "$file" >/dev/null 2>&1
 }
 
 gitlab_known_host_file() {
@@ -460,6 +507,10 @@ vpn_on() {
   init_state
   if vpn_status >/dev/null 2>&1; then
     echo "Already connected ($(tunnel_inet))"
+    if ! install_gitlab_host_trust; then
+      echo "ERROR: GitLab SSH trust was not installed; known_hosts was left unchanged" >&2
+      return 1
+    fi
     return 0
   fi
 
@@ -488,12 +539,7 @@ vpn_on() {
   printf '%s\n%s\n' "$VPN_USERNAME" "$VPN_PASSWORD" >"$VPN_AUTH_FILE"
   chmod 600 "$VPN_AUTH_FILE"
 
-  if ! grep -q 'auth-user-pass' "$VPN_CONFIG_FILE"; then
-    echo "auth-user-pass $VPN_AUTH_FILE" >>"$VPN_CONFIG_FILE"
-  fi
-  # path-less directive: point at our auth file
-  sed -i "s|^auth-user-pass\$|auth-user-pass $VPN_AUTH_FILE|" "$VPN_CONFIG_FILE"
-  sed -i "s|^auth-user-pass[[:space:]]\+$|auth-user-pass $VPN_AUTH_FILE|" "$VPN_CONFIG_FILE"
+  attach_auth_user_pass
 
   # Drop privileges after open if supported; keep log for diagnose
   sudo openvpn \
@@ -583,9 +629,20 @@ elif has((
     "connection reset by peer",
 )):
     print("transport")
+elif "permission denied" in low and (
+    "connect to host" in low or "permission denied (" not in low
+):
+    print("transport")
 elif has(("successfully authenticated", "welcome to gitlab")) or rc == 0:
     print("authenticated")
-elif has(("permission denied", "authentication failed")):
+elif (
+    "permission denied (publickey" in low
+    or "permission denied (password" in low
+    or "permission denied (keyboard-interactive" in low
+    or "permission denied (hostbased" in low
+    or "permission denied (gssapi" in low
+    or "authentication failed" in low
+):
     print("auth-rejected")
 elif has(("connection closed",)):
     print("transport")
@@ -634,8 +691,9 @@ vpn_verify() {
   : >"$SSH_PROBE_FILE"
   chmod 600 "$SSH_PROBE_FILE"
   set +e
-  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
-    -o NumberOfPasswordPrompts=0 -o PreferredAuthentications=publickey \
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
+    -o ConnectTimeout=8 -o NumberOfPasswordPrompts=0 \
+    -o PreferredAuthentications=publickey \
     -T "git@${GITLAB_HOST}" >"$SSH_PROBE_FILE" 2>&1
   local rc=$?
   set -e

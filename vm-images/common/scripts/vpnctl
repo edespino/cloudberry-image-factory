@@ -6,7 +6,7 @@
 #
 # Secrets (first hit wins):
 #   1) already-exported VPN_OVPN (raw) or VPN_CONFIG_BASE64, plus username and password
-#   2) ENV_FILE (if set), sourced, mode 600 or 400, owned by the caller
+#   2) ENV_FILE (absolute path), sourced, mode 600 or 400, owned by the caller
 #   3) ~/.config/vpnctl/credentials.env (mode 600 or 400, owned by the caller)
 #   4) op run using the host pointer file, op-account, and the bootstrap token
 #      Account address: one line in ~/.config/vpnctl/op-account (mode 600 or 400)
@@ -68,6 +68,9 @@ have_secrets() {
 
 load_creds_file() {
   local f="$1"
+  # A basename is resolved through PATH by Bash source, not as the file
+  # whose owner and mode were just checked.
+  [[ "$f" == /* ]] || die "credentials path must be absolute"
   [[ -f "$f" && ! -L "$f" ]] || return 1
   local mode owner
   mode="$(file_mode "$f")" || die "cannot stat $f"
@@ -242,7 +245,7 @@ Usage: vpnctl {on|off|status|verify|doctor}
 
 Secrets, first hit wins:
   1. VPN_OVPN or VPN_CONFIG_BASE64, plus VPN_USERNAME and VPN_PASSWORD
-  2. ENV_FILE, mode 600 or 400, owned by the caller
+  2. ENV_FILE, an absolute path, mode 600 or 400, owned by the caller
   3. ~/.config/vpnctl/credentials.env, mode 600 or 400, owned by the caller
   4. op run using the host pointer, op-account, and the bootstrap token
 
