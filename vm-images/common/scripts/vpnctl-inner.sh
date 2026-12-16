@@ -190,9 +190,11 @@ if comm != b"openvpn":
     raise SystemExit(1)
 if raw.endswith(b"\0"):
     raw = raw[:-1]
-args = [part.decode("utf-8", "replace") for part in raw.split(b"\0")]
-if not args or os.path.basename(args[0]) != "openvpn":
+args = raw.split(b"\0")
+if not args or os.path.basename(args[0]) != b"openvpn":
     raise SystemExit(1)
+config_b = os.fsencode(config)
+pidfile_b = os.fsencode(pidfile)
 
 def paired(flag, value):
     return any(
@@ -201,9 +203,9 @@ def paired(flag, value):
     )
 
 if not (
-    paired("--config", config)
-    and paired("--daemon", "vpnctl")
-    and paired("--writepid", pidfile)
+    paired(b"--config", config_b)
+    and paired(b"--daemon", b"vpnctl")
+    and paired(b"--writepid", pidfile_b)
 ):
     raise SystemExit(1)
 ' "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
@@ -514,23 +516,34 @@ install_gitlab_host_trust() {
   fi
   [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
   chmod 600 "$kh" || die "cannot set known_hosts mode 600"
-  # A missing final newline would glue the new key onto the last record.
-  python3 - "$kh" "$supplied" <<'PY'
+  # Append the separator and the new record. Do not rewrite the file:
+  # a failed write would erase existing lines. Called from if !, so
+  # set -e is off and a failed write has to return on its own.
+  if ! python3 - "$kh" "$supplied" <<'PY'
 import sys
 path, supplied = sys.argv[1], sys.argv[2]
-data = open(path, "rb").read()
-if data and not data.endswith(b"\n"):
-    data += b"\n"
 line = supplied.encode("utf-8")
 if line.endswith(b"\n"):
     line = line[:-1]
 if b"\n" in line or not line:
     raise SystemExit(1)
-data += line + b"\n"
-with open(path, "wb") as handle:
-    handle.write(data)
+with open(path, "r+b") as handle:
+    handle.seek(0, 2)
+    size = handle.tell()
+    if size:
+        handle.seek(size - 1)
+        if handle.read(1) != b"\n":
+            if handle.write(b"\n") != 1:
+                raise SystemExit(1)
+    payload = line + b"\n"
+    if handle.write(payload) != len(payload):
+        raise SystemExit(1)
+    handle.flush()
 PY
-  chmod 600 "$kh" || die "cannot set known_hosts mode 600"
+  then
+    return 1
+  fi
+  chmod 600 "$kh" || return 1
 }
 
 vpn_on() {
