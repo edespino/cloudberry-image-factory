@@ -372,7 +372,11 @@ class Scan:
             self.escape = False
             self.phase = "skip"
             self.word_start = True
-            if byte != 0x23:
+            # A list operator or redirection marks the assignment bad.
+            # A command word is only a prefix and must not fail replay.
+            if byte in (0x3B, 0x26, 0x7C, 0x3C, 0x3E):
+                self.line_bad = True
+            elif byte != 0x23:
                 self.command_prefix = True
             self._skip(byte)
             return
@@ -380,6 +384,10 @@ class Scan:
 
     def _skip(self, byte):
         if self.comment:
+            # A comment ends at the newline. An open subshell does not.
+            if byte in (0x0A, 0x0D):
+                self.comment = False
+                self.word_start = True
             return
         if self.open_quote == "single":
             if byte == 0x27:
@@ -479,7 +487,7 @@ class Scan:
         ):
             self.comment = True
             return
-        if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
+        if byte in (0x20, 0x09, 0x0A, 0x0D) and self.depth == 0 and not self.ticks:
             self.word_start = True
             return
         if (
@@ -836,7 +844,9 @@ try:
         if not chunk:
             break
         for byte in chunk:
-            if scan.open_quote:
+            # A newline inside a subshell is not a new assignment.
+            # Group state has to survive until the closing ')'.
+            if scan.open_quote or scan.group:
                 scan.drive(byte)
                 continue
             if pending_cr:
