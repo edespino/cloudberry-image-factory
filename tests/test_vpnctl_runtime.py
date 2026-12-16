@@ -183,6 +183,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertNotIn("needs_nl", inner)
         self.assertIn("quote_openvpn_arg", inner)
         self.assertIn('b"--auth-user-pass"', inner)
+        self.assertIn('b" \\t\\n\\v\\f\\r"', inner)
+        self.assertIn('b"\\xef\\xbb\\xbf"', inner)
         self.assertNotIn('chmod 600 "$kh" || die', inner)
         self.assertIn('chmod 600 "$kh" || return 1', inner)
         self.assertNotIn("os.O_TRUNC", inner)
@@ -895,6 +897,21 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertEqual(data, b"client\n--auth-user-pass /other/auth.txt\n")
         self.assertNotIn(auth_b, data)
         self.assertEqual(data.count(b"auth-user-pass"), 1)
+
+        kept = {
+            "bom": b"\xef\xbb\xbf--auth-user-pass /original/auth.txt\n",
+            "form-feed": b"--auth-user-pass\f/original/auth.txt\n",
+            "vertical-tab": b"--auth-user-pass\v/original/auth.txt\n",
+        }
+        for label, body in kept.items():
+            with self.subTest(label=label):
+                config.write_bytes(body)
+                with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+                    exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+                data = config.read_bytes()
+                self.assertEqual(data, body)
+                self.assertNotIn(auth_b, data)
+                self.assertEqual(data.count(b"auth-user-pass"), 1)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()
