@@ -3083,6 +3083,108 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 self.assertFalse((state / "auth.root").exists())
                 self.assertNotIn("secret", stopped.stdout + stopped.stderr)
 
+        group_forms = (
+            (
+                "creds-group-export",
+                "export VPNCTL_AUTH_ROOT={real} VPN_USERNAME=fixture\n",
+            ),
+            (
+                "creds-group-plain",
+                "VPNCTL_AUTH_ROOT={real} VPN_USERNAME=fixture\n",
+            ),
+            (
+                "creds-group-second",
+                "export VPN_USERNAME=fixture VPNCTL_AUTH_ROOT={real}\n",
+            ),
+            (
+                "creds-group-helper",
+                "ROOT={parent} VPNCTL_AUTH_ROOT=$ROOT/{name}\n",
+            ),
+            (
+                "creds-group-cmd",
+                "VPNCTL_AUTH_ROOT={other} VPN_USERNAME=fixture echo hi\n",
+            ),
+        )
+        for group_label, group_form in group_forms:
+            with self.subTest(label=group_label):
+                token = "f" * 32
+                real = self.auth_base / (group_label + "-real")
+                other = self.auth_base / (group_label + "-other")
+                secret = plant_named(real, token)
+                state = self.root / ("drop-" + group_label)
+                state.mkdir()
+                state.chmod(0o700)
+                (state / "auth.location").write_text(token)
+                (state / "auth.location").chmod(0o600)
+                (state / "auth.root").write_bytes(str(real).encode())
+                (state / "auth.root").chmod(0o600)
+                config = self.root / ("vpnctl-config-" + group_label)
+                config.mkdir()
+                config.chmod(0o700)
+                creds = config / "credentials.env"
+                # A command after the group keeps the earlier root. The
+                # other lines select the planted root.
+                first = str(other if group_label != "creds-group-cmd" else real)
+                line = (
+                    group_form.replace("{real}", str(real))
+                    .replace("{other}", str(other))
+                    .replace("{parent}", str(real.parent))
+                    .replace("{name}", real.name)
+                )
+                creds.write_text(
+                    "VPN_USERNAME=user\n"
+                    "VPN_PASSWORD=secret\n"
+                    "VPN_OVPN=client\n"
+                    f"VPNCTL_AUTH_ROOT={first}\n"
+                    + line
+                )
+                creds.chmod(0o600)
+                stopped = run_off(state, config)
+                self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                self.assertFalse(secret.exists())
+                self.assertFalse((state / "auth.location").exists())
+                self.assertFalse((state / "auth.root").exists())
+                self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+                self.assertNotIn("fixture", stopped.stdout + stopped.stderr)
+
+        cont_forms = (
+            ("creds-fd-cont", "{other} 2\\\n>/dev/null\n"),
+            ("creds-tail-cont", "{other} \\\n2>/dev/null\n"),
+        )
+        for cont_label, cont_form in cont_forms:
+            with self.subTest(label=cont_label):
+                token = "f" * 32
+                real = self.auth_base / (cont_label + "-real")
+                other = self.auth_base / (cont_label + "-other")
+                secret = plant_named(real, token)
+                state = self.root / ("drop-" + cont_label)
+                state.mkdir()
+                state.chmod(0o700)
+                (state / "auth.location").write_text(token)
+                (state / "auth.location").chmod(0o600)
+                (state / "auth.root").write_bytes(str(real).encode())
+                (state / "auth.root").chmod(0o600)
+                config = self.root / ("vpnctl-config-" + cont_label)
+                config.mkdir()
+                config.chmod(0o700)
+                creds = config / "credentials.env"
+                creds.write_text(
+                    "VPN_USERNAME=user\n"
+                    "VPN_PASSWORD=secret\n"
+                    "VPN_OVPN=client\n"
+                    f"VPNCTL_AUTH_ROOT={real}\n"
+                    "VPNCTL_AUTH_ROOT="
+                    + cont_form.replace("{other}", str(other))
+                )
+                creds.chmod(0o600)
+                stopped = run_off(state, config)
+                self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                self.assertIn("refusing auth root in credentials file", stopped.stderr)
+                self.assertTrue(secret.is_file())
+                self.assertEqual((state / "auth.location").read_text(), token)
+                self.assertEqual((state / "auth.root").read_bytes(), str(real).encode())
+                self.assertFalse(self.sudo_log.exists())
+
         with self.subTest(label="creds-comment-separator"):
             token = "f" * 32
             real = self.auth_base / "comment-separator-real"
