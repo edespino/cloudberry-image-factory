@@ -185,6 +185,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn('b"--auth-user-pass"', inner)
         self.assertIn('b" \\t\\n\\v\\f\\r"', inner)
         self.assertIn('b"\\xef\\xbb\\xbf"', inner)
+        self.assertIn('b"</auth-user-pass>"', inner)
+        self.assertNotIn("tr -d '\\r'", inner)
+        self.assertNotIn('data.replace(b"\\r", b"")', inner)
         self.assertNotIn('chmod 600 "$kh" || die', inner)
         self.assertIn('chmod 600 "$kh" || return 1', inner)
         self.assertNotIn("os.O_TRUNC", inner)
@@ -657,6 +660,35 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 self.assertIn("auth-user-pass ", text)
                 self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
 
+        preserved = (
+            ("cr", b"dev tun\n--auth-user-pass\r/original/auth.txt\n"),
+            ("inline", b"dev tun\n<auth-user-pass>\nauth-user-pass\nsecret\n</auth-user-pass>\n"),
+            ("inline-cr", b"dev tun\n--<auth-user-pass>\r\nuser\nsecret\n</auth-user-pass>\r\n"),
+        )
+        for label, body in preserved:
+            encoded = base64.b64encode(body).decode("ascii")
+            cases = (
+                ("raw-" + label, {"VPN_OVPN": body.decode("ascii")}, body),
+                ("base64-" + label, {"VPN_CONFIG_BASE64": encoded}, body),
+            )
+            for name, extra, expect in cases:
+                with self.subTest(label=name):
+                    state = self.root / f"ovpn-{name}"
+                    state.mkdir()
+                    state.chmod(0o700)
+                    result = subprocess.run(
+                        [self.bash, "-c", script],
+                        cwd=self.work,
+                        env=self.env(VPNCTL_STATE_DIR=str(state), **extra),
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    config = state / "client.ovpn"
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(config.read_bytes(), expect)
+                    self.assertNotIn(str(state / "auth.txt").encode(), config.read_bytes())
+
     def test_already_connected_installs_supplied_trust(self) -> None:
         line, fingerprint = self._public_line()
         supplied = self.root / "gitlab-known-host"
@@ -902,6 +934,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "bom": b"\xef\xbb\xbf--auth-user-pass /original/auth.txt\n",
             "form-feed": b"--auth-user-pass\f/original/auth.txt\n",
             "vertical-tab": b"--auth-user-pass\v/original/auth.txt\n",
+            "carriage-return": b"--auth-user-pass\r/original/auth.txt\n",
+            "carriage-return-plain": b"auth-user-pass\r/original/auth.txt\n",
         }
         for label, body in kept.items():
             with self.subTest(label=label):
@@ -912,6 +946,26 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 self.assertEqual(data, body)
                 self.assertNotIn(auth_b, data)
                 self.assertEqual(data.count(b"auth-user-pass"), 1)
+
+        blocks = {
+            "inline": b"<auth-user-pass>\nauth-user-pass\nsecret\n</auth-user-pass>\n",
+            "inline-bom": b"\xef\xbb\xbf<auth-user-pass>\nuser\nsecret\n</auth-user-pass>\n",
+            "inline-dashed": b"--<auth-user-pass>\nuser\nsecret\n  </auth-user-pass>\n",
+            "inline-cr": b"<auth-user-pass>\r\nuser\nsecret\n</auth-user-pass>\r\n",
+        }
+        for label, body in blocks.items():
+            with self.subTest(label=label):
+                config.write_bytes(body)
+                with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+                    exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+                data = config.read_bytes()
+                self.assertEqual(data, body)
+                self.assertNotIn(auth_b, data)
+
+        config.write_bytes(b"client\r\nauth-user-pass\r\n")
+        with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+            exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+        self.assertEqual(config.read_bytes(), b"client\r\n" + quoted)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()
