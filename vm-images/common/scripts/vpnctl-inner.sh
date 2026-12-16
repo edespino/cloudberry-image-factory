@@ -254,8 +254,9 @@ materialize_ovpn_config() {
   # Fall back to VPN_CONFIG_BASE64.
   umask 077
   if [[ -n "${VPN_OVPN:-}" ]]; then
-    # Normalize CRLF; require a plausible client config.
-    printf '%s' "$VPN_OVPN" | tr -d '\r' >"$VPN_CONFIG_FILE"
+    # Keep a carriage return. OpenVPN uses it as a separator, so deleting
+    # one between a directive and its path glues them into one token.
+    printf '%s' "$VPN_OVPN" >"$VPN_CONFIG_FILE"
     if ! grep -qE '^(client|remote)[[:space:]]' "$VPN_CONFIG_FILE" 2>/dev/null \
       && ! grep -qE '^dev[[:space:]]+tun' "$VPN_CONFIG_FILE" 2>/dev/null; then
       echo "ERROR: VPN_OVPN does not look like an OpenVPN client config" >&2
@@ -303,11 +304,12 @@ def quote_openvpn_arg(raw):
     out.append(ord('"'))
     return bytes(out)
 
+# OpenVPN space() is C isspace: space, tab, newline, vertical tab,
+# form feed, and carriage return. A form feed or a carriage return
+# between the directive and the path is a separator, not part of the name.
+space = b" \t\n\v\f\r"
+
 def openvpn_params(line):
-    # OpenVPN space() is C isspace: space, tab, newline, vertical tab,
-    # form feed, and carriage return. A form feed between the directive
-    # and the path is a separator, not part of the name.
-    space = b" \t\n\v\f\r"
     params = []
     i = 0
     n = len(line)
@@ -337,24 +339,62 @@ def openvpn_params(line):
         params.append(bytes(buf))
     return params
 
+def is_auth_user_pass(token):
+    # A config file accepts the command-line form with the leading dashes.
+    return token in (b"auth-user-pass", b"--auth-user-pass")
+
+def without_doubledash(token):
+    # bypass_doubledash strips a leading -- when the token is at least 3 bytes.
+    if len(token) >= 3 and token.startswith(b"--"):
+        return token[2:]
+    return token
+
+def is_inline_auth_open(params):
+    # <auth-user-pass> is that directive with the credentials inline.
+    if len(params) != 1:
+        return False
+    token = without_doubledash(params[0])
+    return (
+        len(token) >= 3
+        and token.startswith(b"<")
+        and token.endswith(b">")
+        and token[1:-1] == b"auth-user-pass"
+    )
+
+def is_inline_auth_close(line):
+    # The closer matches after leading whitespace, as a prefix, like strncmp.
+    i = 0
+    n = len(line)
+    while i < n and line[i] in space:
+        i += 1
+    close = b"</auth-user-pass>"
+    return line.startswith(close, i)
+
 with open(path, "rb") as handle:
     data = handle.read()
-data = data.replace(b"\r", b"")
 if data and not data.endswith(b"\n"):
     data += b"\n"
 lines = data.split(b"\n")[:-1]
 out = []
 seen = False
-def is_auth_user_pass(token):
-    # A config file accepts the command-line form with the leading dashes.
-    return token in (b"auth-user-pass", b"--auth-user-pass")
-
+in_inline_auth = False
 quoted = quote_openvpn_arg(os.fsencode(auth))
 # OpenVPN ignores a UTF-8 BOM only on the first line of the file.
 bom = b"\xef\xbb\xbf"
 for index, line in enumerate(lines):
+    if in_inline_auth:
+        out.append(line)
+        if is_inline_auth_close(line):
+            in_inline_auth = False
+        continue
     parsed = line[3:] if index == 0 and line.startswith(bom) else line
     params = openvpn_params(parsed)
+    if is_inline_auth_open(params):
+        # A later auth-user-pass file would override the inline credentials.
+        out.append(line)
+        seen = True
+        in_inline_auth = True
+        continue
     if params and is_auth_user_pass(params[0]) and len(params) == 1:
         out.append(b"auth-user-pass " + quoted)
         seen = True
