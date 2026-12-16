@@ -2244,6 +2244,159 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual((state / "auth.location").read_text(), "f" * 32)
             self.assertFalse(self.sudo_log.exists())
 
+        with self.subTest(label="creds-mixed-quotes"):
+            custom, secret, state = plant_off("creds-mixed", 0o600)
+            config = self.root / "vpnctl-config-mixed"
+            config.mkdir()
+            config.chmod(0o700)
+            root_line = "VPNCTL_AUTH_ROOT=" + str(custom.parent) + '/"' + custom.name + '"'
+            write_creds(
+                config / "credentials.env",
+                custom,
+                root_line=root_line,
+                secrets=True,
+            )
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-trailing-lf"):
+            custom, secret, state = plant_off("creds-trail", 0o600)
+            config = self.root / "vpnctl-config-trail"
+            config.mkdir()
+            config.chmod(0o700)
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                "VPN_OVPN=client\n"
+                "VPNCTL_AUTH_ROOT=$'" + str(custom) + "\\n'\n"
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+            self.assertFalse(self.sudo_log.exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-earlier-root"):
+            custom, secret, state = plant_off("creds-earlier", 0o600)
+            config = self.root / "vpnctl-config-earlier"
+            config.mkdir()
+            config.chmod(0o700)
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                "VPN_OVPN=client\n"
+                f"VPNCTL_AUTH_ROOT={custom}\n"
+                'VPNCTL_AUTH_ROOT="$VPNCTL_AUTH_ROOT"\n'
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-cross-file-helper"):
+            custom, secret, state = plant_off("creds-cross", 0o600)
+            config = self.root / "vpnctl-config-cross"
+            config.mkdir()
+            config.chmod(0o700)
+            envf = self.root / "cross.env"
+            envf.write_text("VPN_USERNAME=only\n" + f"SOME_DIR={custom}\n")
+            envf.chmod(0o600)
+            write_creds(
+                config / "credentials.env",
+                custom,
+                root_line='VPNCTL_AUTH_ROOT="$SOME_DIR"',
+                secrets=True,
+            )
+            stopped = run_off(state, config, ENV_FILE=str(envf))
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-redir-root"):
+            custom, secret, state = plant_off("creds-redir", 0o600)
+            config = self.root / "vpnctl-config-redir"
+            config.mkdir()
+            config.chmod(0o700)
+            marker = self.root / "redir-marker"
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                "VPN_OVPN=client\n"
+                "VPNCTL_AUTH_ROOT=" + str(custom) + ">" + str(marker) + "\n"
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+            self.assertFalse(marker.exists())
+            self.assertFalse(self.sudo_log.exists())
+
+        with self.subTest(label="creds-redir-helper"):
+            custom, secret, state = plant_off("creds-redir-helper", 0o600)
+            config = self.root / "vpnctl-config-redir-helper"
+            config.mkdir()
+            config.chmod(0o700)
+            marker = self.root / "redir-helper-marker"
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                "VPN_OVPN=client\n"
+                "SOME_DIR=" + str(custom) + ">" + str(marker) + "\n"
+                'VPNCTL_AUTH_ROOT="$SOME_DIR"\n'
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+            self.assertFalse(marker.exists())
+            self.assertFalse(self.sudo_log.exists())
+
+        secret_defaults = (
+            ("pass-colon", "VPN_PASSWORD", ":-"),
+            ("pass-dash", "VPN_PASSWORD", "-"),
+            ("user-colon", "VPN_USERNAME", ":-"),
+            ("ovpn-colon", "VPN_OVPN", ":-"),
+            ("b64-colon", "VPN_CONFIG_BASE64", ":-"),
+        )
+        for suffix, secret_name, operator in secret_defaults:
+            with self.subTest(label="creds-secret-default-" + suffix):
+                custom, secret, state = plant_off("creds-secret-" + suffix, 0o600)
+                config = self.root / ("vpnctl-config-secret-" + suffix)
+                config.mkdir()
+                config.chmod(0o700)
+                root_line = (
+                    "VPNCTL_AUTH_ROOT=${"
+                    + secret_name
+                    + operator
+                    + "/vpnctl-off-rejected}"
+                )
+                write_creds(
+                    config / "credentials.env",
+                    custom,
+                    root_line=root_line,
+                    secrets=True,
+                )
+                stopped = run_off(state, config)
+                self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                self.assertTrue(secret.is_file())
+                self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+                self.assertFalse(self.sudo_log.exists())
+                self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
     def test_known_hosts_append_keeps_a_record_without_a_newline(self) -> None:
         other, _fingerprint = self._public_line("other.example")
         line, _fingerprint = self._public_line("gitlab.example")
