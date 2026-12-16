@@ -359,13 +359,14 @@ remove_vpn_secrets() {
 
 # Create the auth directory and file on the descriptors opened with
 # O_NOFOLLOW. A later path lookup could follow a symlink that cleanup rejects.
-# Every directory from / through the auth root must be searchable by the
-# profile user, because root can traverse a directory that user cannot.
+# Every directory from / through the auth root must be searchable after
+# OpenVPN drops privileges. A profile group replaces supplementary groups.
+# With no group directive the leftover group is 0.
 place_auth_tree() {
   sudo -n python3 -c '
 # walk-auth-root
-import os, pwd, stat, sys
-parent, token, src, uid_s, user = sys.argv[1:]
+import os, pwd, grp, stat, sys
+parent, token, src, uid_s, user, group = sys.argv[1:]
 try:
     uid = int(uid_s)
 except ValueError:
@@ -389,18 +390,23 @@ try:
         raise KeyError
 except (KeyError, OSError, OverflowError):
     raise SystemExit(1)
-try:
-    groups = set(os.getgrouplist(record.pw_name, record.pw_gid))
-except (OSError, OverflowError):
-    # A gid that does not fit the platform uid type cannot be checked.
-    # Leave the group bit unused so the directory is not treated as searchable.
-    groups = set()
+if group == "":
+    drop_gid = 0
+else:
+    try:
+        if group.isdigit():
+            drop_gid = grp.getgrgid(int(group)).gr_gid
+        else:
+            drop_gid = grp.getgrnam(group).gr_gid
+    except (KeyError, OverflowError, ValueError, OSError):
+        sys.stderr.write("ERROR: VPN profile group is not a local group\n")
+        raise SystemExit(1)
 
 def searchable(info):
     mode = stat.S_IMODE(info.st_mode)
     if info.st_uid == uid:
         return mode & 0o100
-    if info.st_gid in groups:
+    if info.st_gid == drop_gid:
         return mode & 0o010
     return mode & 0o001
 
@@ -492,7 +498,7 @@ try:
                 pass
 finally:
     os.close(fd)
-' "$1" "$2" "$3" "$4" "$5"
+' "$1" "$2" "$3" "$4" "$5" "$6"
 }
 
 # Hold one pidfd from the check through escalation. A later open of the
@@ -1004,7 +1010,8 @@ place_auth_for_drop_user() {
   # auth-nocache and no server auth token it opens the auth file again
   # at renegotiation, as that uid. A mode 0600 file in the 0700 state
   # directory is readable by root and not by the dropped user.
-  local drop_user drop_uid parent mode owner grp oth token dir src
+  local drop_user drop_group drop_uid parent mode owner grp oth token dir src
+  drop_group=""
   drop_user="$(python3 - "$VPN_CONFIG_FILE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -1061,6 +1068,7 @@ if data and not data.endswith(b"\n"):
     data += b"\n"
 lines = data.split(b"\n")[:-1]
 chosen = None
+chosen_group = None
 inline = None
 for index, line in enumerate(lines):
     if inline is not None:
@@ -1077,14 +1085,28 @@ for index, line in enumerate(lines):
         continue
     token = params[0][2:] if len(params[0]) >= 3 and params[0].startswith(b"--") else params[0]
     # options.c assigns username only when user has exactly one argument.
+    # The group directive uses the same shape. The last of each wins.
     if token == b"user" and len(params) == 2:
         chosen = params[1]
+    elif token == b"group" and len(params) == 2:
+        chosen_group = params[1]
 if chosen is None:
     sys.exit(0)
 sys.stdout.buffer.write(chosen)
+if chosen_group is not None:
+    sys.stdout.buffer.write(b"\n")
+    sys.stdout.buffer.write(chosen_group)
 PY
 )" || return 1
   [[ -n "$drop_user" ]] || return 0
+  if [[ "$drop_user" == *$'\n'* ]]; then
+    drop_group="${drop_user#*$'\n'}"
+    drop_user="${drop_user%%$'\n'*}"
+  fi
+  if [[ "$drop_group" == *$'\n'* || "$drop_group" == *$'\r'* ]]; then
+    echo "ERROR: VPN profile group is not a local group name" >&2
+    return 1
+  fi
   [[ "$drop_user" =~ ^[A-Za-z_][-A-Za-z0-9._]*$ || "$drop_user" =~ ^[0-9]+$ ]] \
     || { echo "ERROR: VPN profile user is not a local account name" >&2; return 1; }
   drop_uid="$(id -u "$drop_user" 2>/dev/null || true)"
@@ -1092,6 +1114,25 @@ PY
     || { echo "ERROR: VPN profile user is not a local account" >&2; return 1; }
   if [[ "$drop_uid" == "$(id -u)" ]]; then
     return 0
+  fi
+  if [[ -n "$drop_group" ]]; then
+    [[ "$drop_group" =~ ^[A-Za-z_][-A-Za-z0-9._]*$ || "$drop_group" =~ ^[0-9]+$ ]] \
+      || { echo "ERROR: VPN profile group is not a local group name" >&2; return 1; }
+    if ! python3 - "$drop_group" <<'PY'
+import grp, sys
+name = sys.argv[1]
+try:
+    if name.isdigit():
+        grp.getgrgid(int(name))
+    else:
+        grp.getgrnam(name)
+except (KeyError, OverflowError, ValueError):
+    raise SystemExit(1)
+PY
+    then
+      echo "ERROR: VPN profile group is not a local group" >&2
+      return 1
+    fi
   fi
   parent="$(auth_parent)"
   auth_root_ok "$parent" \
@@ -1126,7 +1167,7 @@ PY
     return 1
   fi
   src="$VPN_AUTH_FILE"
-  if ! place_auth_tree "$parent" "$token" "$src" "$drop_uid" "$drop_user"; then
+  if ! place_auth_tree "$parent" "$token" "$src" "$drop_uid" "$drop_user" "$drop_group"; then
     # A failed create removes its own token directory. abandon records a
     # pointer first, so call it only when a directory is still there.
     if [[ -e "$dir" || -L "$dir" ]]; then

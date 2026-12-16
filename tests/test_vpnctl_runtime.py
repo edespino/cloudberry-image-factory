@@ -171,6 +171,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertNotIn(".claude/.env", wrapper)
         self.assertIn("ENV_FILE", wrapper)
         self.assertIn("absolute path", wrapper)
+        self.assertIn("os.O_NOFOLLOW", wrapper)
+        self.assertIn("os.fstat", wrapper)
+        self.assertNotIn("handle.read()", wrapper)
         self.assertNotIn("ssh-keygen -t", inner)
         self.assertNotIn("ssh-keygen -q", inner)
         self.assertIn("ssh-keygen -F", inner)
@@ -194,6 +197,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("place_auth_for_drop_user", inner)
         self.assertIn("abandon_auth_dir", inner)
         self.assertIn('token == b"user"', inner)
+        self.assertIn('token == b"group"', inner)
+        self.assertNotIn("getgrouplist", inner)
         self.assertIn("auth.location", inner)
         self.assertIn("VPNCTL_AUTH_ROOT", inner)
         self.assertNotIn("tr -d '\\r'", inner)
@@ -1271,6 +1276,43 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertTrue((state / "auth.txt").is_file())
             assert_no_entries(auth_root)
 
+        with self.subTest(label="with-group"):
+            import grp
+            group_name = grp.getgrgid(os.getgid()).gr_name
+            plain = (group_name[:1].isalpha() or group_name[:1] == "_") and all(
+                ch.isalnum() or ch in "._-" for ch in group_name
+            )
+            if not plain:
+                group_name = grp.getgrgid(0).gr_name
+            result = connect("with-group", f"user nobody\ngroup {group_name}\n" + remote)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("with-group")
+            self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="missing-group"):
+            result = connect(
+                "missing-group",
+                "user nobody\ngroup vpnctl_missing_group\n" + remote,
+            )
+            state = self.root / "drop-missing-group"
+            auth_root = self.auth_base / "root-missing-group"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local group", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertEqual(list(auth_root.iterdir()), [])
+
+        with self.subTest(label="group-inside-block"):
+            profile = (
+                "<http-proxy-user-pass>\ngroup vpnctl_missing_group\n"
+                "</http-proxy-user-pass>\n"
+                "user nobody\n" + remote
+            )
+            result = connect("group-block", profile)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            _state, _root, path = relocated("group-block")
+            self.assertTrue(path.is_file(), result.stderr)
+
         with self.subTest(label="extra-argument"):
             result = connect("extra", "user nobody extra\n" + remote)
             state = self.root / "drop-extra"
@@ -1637,7 +1679,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual(
                 invoke(
                     walk_code,
-                    [str(linked / "authroot"), token, str(src), str(os.getuid()), me_name],
+                    [str(linked / "authroot"), token, str(src), str(os.getuid()), me_name, ""],
                 ),
                 1,
             )
@@ -1649,7 +1691,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual(
                 invoke(
                     walk_code,
-                    [str(private / "auth"), token, str(src), drop_uid, "nobody"],
+                    [str(private / "auth"), token, str(src), drop_uid, "nobody", ""],
                 ),
                 1,
             )
@@ -1659,7 +1701,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual(
                 invoke(
                     walk_code,
-                    [str(created), new_token, str(src), str(os.getuid()), me_name],
+                    [str(created), new_token, str(src), str(os.getuid()), me_name, ""],
                 ),
                 0,
             )
@@ -1669,6 +1711,63 @@ class VpnctlRuntimeTests(unittest.TestCase):
             placed_file = placed_dir / "auth.txt"
             self.assertEqual(stat.S_IMODE(placed_file.stat().st_mode), 0o400)
             self.assertEqual(placed_file.read_bytes(), b"user\nsecret\n")
+            self.assertNotIn("os.unlink", walk_body)
+            self.assertNotIn("getgrouplist", walk_body)
+            owned = self.auth_base / "script-owned"
+            owned.mkdir()
+            owned.chmod(0o700)
+            owned_token = "ef" * 16
+            self.assertEqual(
+                invoke(
+                    walk_code,
+                    [str(owned), owned_token, str(src), str(os.getuid()), me_name, ""],
+                ),
+                0,
+            )
+            self.assertTrue((owned / owned_token / "auth.txt").is_file())
+            import contextlib
+            import grp
+            import io
+            blocked = self.auth_base / "script-suppl"
+            blocked.mkdir()
+            os.chown(blocked, -1, os.getgid())
+            blocked.chmod(0o710)
+            self.assertEqual(blocked.stat().st_gid, os.getgid())
+            self.assertNotEqual(blocked.stat().st_gid, 0)
+            original_groups = os.getgrouplist
+
+            def fake_getgrouplist(_name, _gid):
+                return [blocked.stat().st_gid]
+
+            os.getgrouplist = fake_getgrouplist
+            try:
+                err_buf = io.StringIO()
+                with contextlib.redirect_stderr(err_buf):
+                    blocked_rc = invoke(
+                        walk_code,
+                        [str(blocked), token, str(src), drop_uid, "nobody", ""],
+                    )
+            finally:
+                os.getgrouplist = original_groups
+            self.assertEqual(blocked_rc, 1)
+            self.assertIn("traversable", err_buf.getvalue())
+            self.assertFalse((blocked / token).exists())
+            matched = self.auth_base / "script-profile-group"
+            matched.mkdir()
+            os.chown(matched, -1, os.getgid())
+            matched.chmod(0o710)
+            self.assertEqual(matched.stat().st_gid, os.getgid())
+            profile_group = grp.getgrgid(matched.stat().st_gid).gr_name
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                matched_rc = invoke(
+                    walk_code,
+                    [str(matched), token, str(src), drop_uid, "nobody", profile_group],
+                )
+            self.assertEqual(matched_rc, 1)
+            self.assertIn("profile user", err_buf.getvalue())
+            self.assertNotIn("traversable", err_buf.getvalue())
+            self.assertFalse((matched / token).exists())
 
         with self.subTest(label="delete-fails"):
             state = self.root / "drop-delfail"
@@ -1774,6 +1873,198 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
             self.assertTrue(secret.is_file())
             self.assertEqual((state / "auth.location").read_text(), "9" * 32)
+            self.assertFalse(self.sudo_log.exists())
+
+        def write_creds(path: Path, _root: Path, *, root_line: str, secrets: bool) -> None:
+            lines = []
+            if secrets:
+                lines.extend(
+                    [
+                        "VPN_USERNAME=user",
+                        "VPN_PASSWORD=secret",
+                        "VPN_OVPN=client",
+                    ]
+                )
+            lines.append(root_line)
+            path.write_text("\n".join(lines) + "\n")
+            path.chmod(0o600)
+
+        def run_off(state: Path, config: Path, **extra: str) -> subprocess.CompletedProcess[str]:
+            if up.exists():
+                up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            return self.run_wrapper(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                VPNCTL_CONFIG_DIR=str(config),
+                IP_UP_FILE=str(up),
+                **extra,
+            )
+
+        with self.subTest(label="creds-env-fallthrough"):
+            custom, secret, state = plant_off("creds-fall", 0o600)
+            config = self.root / "vpnctl-config-fall"
+            config.mkdir()
+            config.chmod(0o700)
+            marker = self.root / "fall-sourced"
+            envf = self.root / "partial.env"
+            envf.write_text(f"VPN_USERNAME=only\ntouch {marker}\n")
+            envf.chmod(0o600)
+            write_creds(config / "credentials.env", custom, root_line=f"VPNCTL_AUTH_ROOT={custom}", secrets=True)
+            stopped = run_off(state, config, ENV_FILE=str(envf))
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertFalse(marker.exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-env-overlay"):
+            first, first_secret, state = plant_off("creds-overlay-a", 0o600)
+            second, second_secret, _ignored = plant_off("creds-overlay-b", 0o600)
+            config = self.root / "vpnctl-config-overlay"
+            config.mkdir()
+            config.chmod(0o700)
+            envf = self.root / "overlay.env"
+            envf.write_text(f"VPN_USERNAME=only\nVPNCTL_AUTH_ROOT={first}\n")
+            envf.chmod(0o600)
+            write_creds(
+                config / "credentials.env",
+                second,
+                root_line=f"VPNCTL_AUTH_ROOT={second}",
+                secrets=True,
+            )
+            stopped = run_off(state, config, ENV_FILE=str(envf))
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(first_secret.is_file())
+            self.assertFalse(second_secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-env-wins"):
+            first, first_secret, state = plant_off("creds-wins-a", 0o600)
+            second, second_secret, _ignored = plant_off("creds-wins-b", 0o600)
+            config = self.root / "vpnctl-config-wins"
+            config.mkdir()
+            config.chmod(0o700)
+            envf = self.root / "wins.env"
+            write_creds(envf, first, root_line=f"VPNCTL_AUTH_ROOT={first}", secrets=True)
+            write_creds(
+                config / "credentials.env",
+                second,
+                root_line=f"VPNCTL_AUTH_ROOT={second}",
+                secrets=True,
+            )
+            stopped = run_off(state, config, ENV_FILE=str(envf))
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(first_secret.exists())
+            self.assertTrue(second_secret.is_file())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-expand"):
+            custom, secret, state = plant_off("creds-expand", 0o600)
+            decoy = self.auth_base / "creds-expand-decoy"
+            decoy.mkdir()
+            decoy.chmod(0o711)
+            decoy_dir = decoy / ("b" * 32)
+            decoy_dir.mkdir()
+            decoy_dir.chmod(0o700)
+            decoy_secret = decoy_dir / "auth.txt"
+            decoy_secret.write_text("user\nsecret\n")
+            decoy_secret.chmod(0o400)
+            config = self.root / "vpnctl-config-expand"
+            config.mkdir()
+            config.chmod(0o700)
+            envf = self.root / "expand.env"
+            write_creds(
+                envf,
+                custom,
+                root_line='VPNCTL_AUTH_ROOT="$VPNCTL_ROOT_FOR_OFF"',
+                secrets=True,
+            )
+            write_creds(
+                config / "credentials.env",
+                decoy,
+                root_line=f"VPNCTL_AUTH_ROOT={decoy}",
+                secrets=True,
+            )
+            stopped = run_off(
+                state,
+                config,
+                ENV_FILE=str(envf),
+                VPNCTL_ROOT_FOR_OFF=str(custom),
+            )
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertTrue(decoy_secret.is_file())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-single"):
+            custom, secret, state = plant_off("creds-single", 0o600)
+            config = self.root / "vpnctl-config-single"
+            config.mkdir()
+            config.chmod(0o700)
+            write_creds(
+                config / "credentials.env",
+                custom,
+                root_line=f"VPNCTL_AUTH_ROOT='{custom}'",
+                secrets=True,
+            )
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-expand-relative"):
+            custom, secret, state = plant_off("creds-rel", 0o600)
+            config = self.root / "vpnctl-config-rel"
+            config.mkdir()
+            config.chmod(0o700)
+            write_creds(
+                config / "credentials.env",
+                custom,
+                root_line='VPNCTL_AUTH_ROOT="$VPNCTL_ROOT_FOR_OFF"',
+                secrets=True,
+            )
+            stopped = run_off(state, config, VPNCTL_ROOT_FOR_OFF="relative/auth")
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+            self.assertFalse(self.sudo_log.exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-quoted-literal"):
+            custom, secret, state = plant_off("creds-dquote", 0o600)
+            root_line = 'VPNCTL_AUTH_ROOT="' + str(custom) + '"'
+            config = self.root / "vpnctl-config-dquote"
+            config.mkdir()
+            config.chmod(0o700)
+            write_creds(
+                config / "credentials.env",
+                custom,
+                root_line=root_line,
+                secrets=True,
+            )
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+
+        with self.subTest(label="creds-symlink"):
+            custom, secret, state = plant_off("creds-symlink", 0o600)
+            config = self.root / "vpnctl-config-symlink"
+            config.mkdir()
+            config.chmod(0o700)
+            real = self.root / "real-creds.env"
+            write_creds(real, custom, root_line=f"VPNCTL_AUTH_ROOT={custom}", secrets=True)
+            (config / "credentials.env").symlink_to(real)
+            stopped = run_off(state, config)
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
             self.assertFalse(self.sudo_log.exists())
 
     def test_known_hosts_append_keeps_a_record_without_a_newline(self) -> None:

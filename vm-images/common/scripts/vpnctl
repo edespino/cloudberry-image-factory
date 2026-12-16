@@ -91,80 +91,497 @@ try_load_local_secrets() {
   return 1
 }
 
-# Print VPNCTL_AUTH_ROOT from a credentials file. Do not source the file:
-# off must not execute it or take the password into this process.
-# Exit 2 when the assignment is absent. Exit 1 when the value is not an
-# absolute directory path.
+# Classify one credentials file for off.
+# Exit 2 when the path is absent. Exit 1 when the file is unsafe.
+# Exit 0 when the auth root is absent or a literal path.
+# Exit 4 when an auth-root assignment is present but not a literal path.
+# stdout is three fields: secrets word (yes, no, maybe), root kind
+# (none, literal, expand, bad), and the raw root text when kind is
+# literal or expand. The password is not retained.
 read_auth_root_value() {
-  python3 - "$1" <<'PY'
-import sys
+  python3 - "$1" "$2" <<'PY'
+import os, stat, sys
+
 path = sys.argv[1]
-with open(path, "rb") as handle:
-    data = handle.read()
-found = None
-for raw in data.splitlines():
-    line = raw.strip()
-    if line.startswith(b"export"):
-        rest = line[len(b"export"):]
-        if not rest or rest[:1] not in (b" ", b"\t"):
-            continue
-        line = rest.strip()
-    prefix = b"VPNCTL_AUTH_ROOT="
-    if not line.startswith(prefix):
-        continue
-    value = line[len(prefix):]
-    if value.startswith(b"'") or value.startswith(b'"'):
-        quote = value[:1]
-        if len(value) < 2 or not value.endswith(quote) or quote in value[1:-1]:
-            raise SystemExit(1)
-        value = value[1:-1]
-    else:
-        value = value.split(b" #", 1)[0].strip()
-        if not value or b" " in value or b"\t" in value:
-            raise SystemExit(1)
-    found = value
-if found is None:
-    raise SystemExit(2)
-if (
-    not found.startswith(b"/")
-    or found.endswith(b"/")
-    or b"\0" in found
-    or b"\n" in found
-    or b"\r" in found
-):
+try:
+    caller = int(sys.argv[2])
+except ValueError:
     raise SystemExit(1)
-sys.stdout.buffer.write(found)
+try:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+except FileNotFoundError:
+    raise SystemExit(2)
+except OSError:
+    raise SystemExit(1)
+
+class Scan:
+    def __init__(self):
+        self.status = {
+            b"VPN_USERNAME": "unset",
+            b"VPN_PASSWORD": "unset",
+            b"VPN_OVPN": "unset",
+            b"VPN_CONFIG_BASE64": "unset",
+        }
+        self.root_kind = "none"
+        self.root_raw = b""
+        self._reset()
+
+    def _reset(self):
+        self.phase = "lead"
+        self.key = bytearray()
+        self.payload = bytearray()
+        self.style = ""
+        self.open_quote = False
+        self.escape = False
+        self.depth = 0
+        self.ticks = False
+        self.dollar = False
+        self.nonempty = False
+        self.special = False
+        self.is_root = False
+        self.secret_name = None
+        self.saw_value = False
+        self.line_bad = False
+        self.committed = False
+        self.seen_export = False
+
+    def end_line(self):
+        if self.saw_value and not self.committed:
+            if self.open_quote or self.escape:
+                self.line_bad = True
+            self._commit()
+        self._reset()
+
+    def _append(self, byte):
+        if not self.is_root or self.line_bad:
+            return
+        if len(self.payload) >= 4096:
+            self.line_bad = True
+            self.payload.clear()
+            return
+        self.payload.append(byte)
+
+    def _commit(self):
+        if self.committed:
+            return
+        self.committed = True
+        if self.is_root:
+            if self.line_bad:
+                self.root_kind = "bad"
+                self.root_raw = b""
+                return
+            raw = bytes(self.payload)
+            if self.style == "single":
+                if len(raw) < 2 or raw[:1] != b"'" or raw[-1:] != b"'":
+                    self.root_kind = "bad"
+                    self.root_raw = b""
+                    return
+                self.root_kind = "literal"
+                self.root_raw = raw[1:-1]
+                return
+            if self.style == "double":
+                if len(raw) < 2 or raw[:1] != b'"' or raw[-1:] != b'"':
+                    self.root_kind = "bad"
+                    self.root_raw = b""
+                    return
+                if self.special:
+                    self.root_kind = "expand"
+                    self.root_raw = raw
+                    return
+                self.root_kind = "literal"
+                self.root_raw = decode_dquote(raw)
+                return
+            if self.special or raw.startswith(b"~"):
+                self.root_kind = "expand"
+                self.root_raw = raw
+                return
+            self.root_kind = "literal"
+            self.root_raw = raw
+            return
+        if self.secret_name is None:
+            return
+        if self.line_bad or self.special:
+            self.status[self.secret_name] = "bad"
+        elif self.nonempty:
+            self.status[self.secret_name] = "set"
+        else:
+            self.status[self.secret_name] = "empty"
+
+    def _take_key(self):
+        name = bytes(self.key)
+        self.key.clear()
+        self.payload.clear()
+        self.style = ""
+        self.open_quote = False
+        self.escape = False
+        self.depth = 0
+        self.ticks = False
+        self.dollar = False
+        self.nonempty = False
+        self.special = False
+        self.line_bad = False
+        self.committed = False
+        self.saw_value = True
+        self.phase = "value"
+        if name == b"VPNCTL_AUTH_ROOT":
+            self.is_root = True
+            self.secret_name = None
+        elif name in self.status:
+            self.is_root = False
+            self.secret_name = name
+        else:
+            self.is_root = False
+            self.secret_name = None
+
+    def drive(self, byte):
+        if self.phase == "skip":
+            return
+        if self.phase == "lead":
+            if byte in (0x20, 0x09):
+                return
+            if byte == 0x23:
+                self.phase = "skip"
+                return
+            self.phase = "key"
+        if self.phase == "key":
+            if byte == 0x3D:
+                self._take_key()
+                return
+            if byte in (0x20, 0x09):
+                word = bytes(self.key)
+                self.key.clear()
+                if word == b"export" and not self.seen_export:
+                    self.seen_export = True
+                    self.phase = "lead"
+                    return
+                self.phase = "skip"
+                return
+            if len(self.key) >= 64:
+                self.phase = "skip"
+                return
+            self.key.append(byte)
+            return
+        if self.phase == "tail":
+            if byte in (0x20, 0x09):
+                return
+            if byte == 0x23:
+                self.phase = "skip"
+                return
+            self.line_bad = True
+            self.phase = "skip"
+            return
+        self._value(byte)
+
+    def _value(self, byte):
+        if self.style == "" and not self.open_quote and not self.escape and not self.nonempty and not self.special:
+            if byte == 0x27:
+                self.style = "single"
+                self.open_quote = True
+                self._append(byte)
+                return
+            if byte == 0x22:
+                self.style = "double"
+                self.open_quote = True
+                self._append(byte)
+                return
+            self.style = "plain"
+        if self.style == "single":
+            self._append(byte)
+            if byte == 0x27 and self.open_quote:
+                self.open_quote = False
+                self.phase = "tail"
+                return
+            self.nonempty = True
+            return
+        if self.style == "double":
+            self._append(byte)
+            if self.escape:
+                self.escape = False
+                self.nonempty = True
+                return
+            if byte == 0x5C:
+                self.escape = True
+                return
+            if byte == 0x22:
+                self.open_quote = False
+                self.phase = "tail"
+                return
+            if byte in (0x24, 0x60):
+                self.special = True
+                return
+            self.nonempty = True
+            return
+        if self.escape:
+            self.escape = False
+            self._append(byte)
+            self.nonempty = True
+            return
+        if (
+            byte in (0x3B, 0x26, 0x7C)
+            and self.depth == 0
+            and not self.ticks
+        ):
+            self.line_bad = True
+            self.phase = "skip"
+            return
+        if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
+            self.phase = "tail"
+            return
+        self._append(byte)
+        if byte == 0x5C:
+            self.escape = True
+            self.special = True
+            return
+        if self.dollar and byte == 0x28:
+            self.depth += 1
+            self.dollar = False
+            self.special = True
+            return
+        self.dollar = False
+        if byte == 0x24:
+            self.dollar = True
+            self.special = True
+            return
+        if byte == 0x60:
+            self.ticks = not self.ticks
+            self.special = True
+            return
+        if self.depth > 0 and byte == 0x28:
+            self.depth += 1
+            return
+        if self.depth > 0 and byte == 0x29:
+            self.depth -= 1
+            return
+        if byte == 0x7E and not self.nonempty:
+            self.special = True
+        self.nonempty = True
+
+def decode_dquote(raw):
+    body = raw[1:-1]
+    out = bytearray()
+    i = 0
+    while i < len(body):
+        if body[i] == 0x5C and i + 1 < len(body) and body[i + 1] in b"$`\"\\":
+            out.append(body[i + 1])
+            i += 2
+            continue
+        out.append(body[i])
+        i += 1
+    return bytes(out)
+
+def acceptable(path):
+    return (
+        path.startswith(b"/")
+        and not path.endswith(b"/")
+        and path != b""
+        and b"\0" not in path
+        and b"\n" not in path
+        and b"\r" not in path
+        and b" " not in path
+        and b"\t" not in path
+    )
+
+try:
+    info = os.fstat(fd)
+    mode = stat.S_IMODE(info.st_mode)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != caller
+        or mode not in (0o600, 0o400)
+    ):
+        raise SystemExit(1)
+    scan = Scan()
+    pending_cr = False
+    while True:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            break
+        for byte in chunk:
+            if pending_cr:
+                pending_cr = False
+                if byte == 0x0A:
+                    scan.end_line()
+                    continue
+                scan.drive(0x0D)
+            if byte == 0x0D:
+                pending_cr = True
+                continue
+            if byte == 0x0A:
+                scan.end_line()
+                continue
+            scan.drive(byte)
+        chunk = b""
+    if pending_cr:
+        scan.drive(0x0D)
+    scan.end_line()
+finally:
+    os.close(fd)
+
+word = b"no"
+if any(value == "bad" for value in scan.status.values()):
+    word = b"maybe"
+elif (
+    scan.status[b"VPN_USERNAME"] == "set"
+    and scan.status[b"VPN_PASSWORD"] == "set"
+    and (
+        scan.status[b"VPN_OVPN"] == "set"
+        or scan.status[b"VPN_CONFIG_BASE64"] == "set"
+    )
+):
+    word = b"yes"
+kind = scan.root_kind
+payload = scan.root_raw
+rc = 0
+if kind == "literal" and not acceptable(payload):
+    kind = "bad"
+    payload = b""
+    rc = 4
+elif kind == "expand":
+    if (not payload) or b"\0" in payload or b"\n" in payload or b"\r" in payload:
+        kind = "bad"
+        payload = b""
+    rc = 4
+elif kind == "bad":
+    payload = b""
+    rc = 4
+sys.stdout.buffer.write(word + b"\n" + kind.encode("ascii") + b"\n" + payload)
+raise SystemExit(rc)
 PY
 }
 
-# Use the same file on would have sourced, but only for this one assignment.
-# An unsafe file fails before cleanup, so a pointer is not dropped while the
-# credential remains under another root.
+# Expand one auth-root assignment the way source would. The rest of the
+# file is not executed. Secret values are unset so they are not copied
+# into the path.
+expand_auth_rhs() {
+  local rhs="$1"
+  (
+    unset VPN_PASSWORD VPN_USERNAME VPN_OVPN VPN_CONFIG_BASE64
+    eval "VPNCTL_AUTH_ROOT=${rhs}" && printf '%s' "${VPNCTL_AUTH_ROOT-}"
+  )
+}
+
+auth_root_value_ok() {
+  local v="$1"
+  [[ "$v" == /* && "$v" != */ && -n "$v" ]] || return 1
+  case "$v" in
+    *' '*|*$'\t'*|*$'\n'*|*$'\r'*) return 1 ;;
+  esac
+  return 0
+}
+
+# Follow the credentials files on would source. An unsafe file, an
+# indeterminate secret, or a winning auth root that is not an absolute
+# path fails before cleanup, so the pointer is kept.
 load_auth_root_for_off() {
   [[ -n "${VPNCTL_AUTH_ROOT:-}" ]] && return 0
-  local chosen=""
+  have_secrets && return 0
+  local root="" root_bad=0 file_rc=0
+  local inspect_secrets="" inspect_status="" inspect_payload=""
+
+  read_one() {
+    local f="$1" out="" rc=0
+    [[ "$f" == /* ]] || die "credentials path must be absolute"
+    out="$(read_auth_root_value "$f" "$(id -u)")" && rc=0 || rc=$?
+    if [[ "$rc" -eq 2 ]]; then
+      return 2
+    fi
+    if [[ "$rc" -ne 0 && "$rc" -ne 4 ]]; then
+      die "refusing $f"
+    fi
+    inspect_secrets="${out%%$'\n'*}"
+    local rest="${out#*$'\n'}"
+    if [[ "$rest" == "$out" ]]; then
+      die "refusing $f"
+    fi
+    inspect_status="${rest%%$'\n'*}"
+    if [[ "$rest" == *$'\n'* ]]; then
+      inspect_payload="${rest#*$'\n'}"
+    else
+      inspect_payload=""
+    fi
+    case "$inspect_secrets" in
+      yes|no|maybe) ;;
+      *) die "refusing $f" ;;
+    esac
+    if [[ "$inspect_secrets" == "maybe" ]]; then
+      die "refusing $f"
+    fi
+    case "$inspect_status" in
+      none|literal|expand|bad) ;;
+      *) die "refusing $f" ;;
+    esac
+    if [[ "$rc" -eq 0 && "$inspect_status" != "none" && "$inspect_status" != "literal" ]]; then
+      die "refusing $f"
+    fi
+    if [[ "$rc" -eq 4 && "$inspect_status" != "expand" && "$inspect_status" != "bad" ]]; then
+      die "refusing $f"
+    fi
+    if [[ "$inspect_status" == "literal" || "$inspect_status" == "expand" ]]; then
+      [[ -n "$inspect_payload" ]] || die "refusing auth root in credentials file"
+    fi
+    return 0
+  }
+
+  apply_one() {
+    local expanded=""
+    case "$inspect_status" in
+      none) ;;
+      literal)
+        if auth_root_value_ok "$inspect_payload"; then
+          root="$inspect_payload"
+          root_bad=0
+        else
+          root=""
+          root_bad=1
+        fi
+        ;;
+      expand)
+        expanded="$(expand_auth_rhs "$inspect_payload")" || die "refusing auth root in credentials file"
+        if auth_root_value_ok "$expanded"; then
+          root="$expanded"
+          root_bad=0
+        else
+          root=""
+          root_bad=1
+        fi
+        ;;
+      bad)
+        root=""
+        root_bad=1
+        ;;
+    esac
+  }
+
+  local do_host=1
   if [[ -n "${ENV_FILE:-}" ]]; then
-    [[ "$ENV_FILE" == /* ]] || die "credentials path must be absolute"
-    if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
-      chosen="$ENV_FILE"
+    read_one "$ENV_FILE" && file_rc=0 || file_rc=$?
+    if [[ "$file_rc" -eq 2 ]]; then
+      do_host=1
+    elif [[ "$file_rc" -eq 0 ]]; then
+      apply_one
+      if [[ "$inspect_secrets" == "yes" ]]; then
+        do_host=0
+      fi
+    else
+      die "refusing ${ENV_FILE}"
     fi
   fi
-  if [[ -z "$chosen" && ( -e "$HOST_CREDS" || -L "$HOST_CREDS" ) ]]; then
-    chosen="$HOST_CREDS"
+  if [[ "$do_host" -eq 1 ]]; then
+    read_one "$HOST_CREDS" && file_rc=0 || file_rc=$?
+    if [[ "$file_rc" -eq 2 ]]; then
+      :
+    elif [[ "$file_rc" -eq 0 ]]; then
+      apply_one
+    else
+      die "refusing ${HOST_CREDS}"
+    fi
   fi
-  [[ -n "$chosen" ]] || return 0
-  [[ -f "$chosen" && ! -L "$chosen" ]] || die "refusing $chosen"
-  local mode owner value rc
-  mode="$(file_mode "$chosen")" || die "cannot stat $chosen"
-  owner="$(file_owner "$chosen")" || die "cannot stat $chosen"
-  [[ "$owner" == "$(id -u)" ]] || die "refusing $chosen (owner uid mismatch)"
-  [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing $chosen (mode $mode; require 600 or 400)"
-  value="$(read_auth_root_value "$chosen")" && rc=0 || rc=$?
-  if [[ "$rc" -eq 2 ]]; then
-    return 0
+  if [[ "$root_bad" -eq 1 ]]; then
+    die "refusing auth root in credentials file"
   fi
-  [[ "$rc" -eq 0 ]] || die "refusing auth root in credentials file"
-  export VPNCTL_AUTH_ROOT="$value"
+  if [[ -n "$root" ]]; then
+    export VPNCTL_AUTH_ROOT="$root"
+  fi
 }
 
 # Print the account address on stdout. Never include it in an error.
