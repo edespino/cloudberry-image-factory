@@ -295,9 +295,9 @@ class Scan:
             self.secret_name = None
 
     def drive(self, byte):
-        # A skipped command can quote across physical lines. Keep that
-        # quote open so the interior is not parsed as an assignment.
-        # '#' starts a comment only at a word boundary.
+        # A skipped command can quote across physical lines. The byte
+        # that shows this is a command is part of that quote and comment
+        # state. '#' starts a comment only at a word boundary.
         if self.phase == "skip":
             self._skip(byte)
             return
@@ -322,22 +322,33 @@ class Scan:
                     return
                 self.phase = "skip"
                 self.word_start = True
+                self._skip(byte)
+                return
+            # ';', '&', '|', '<' and '>' end the command word here, the
+            # same way a space does. A comment or quote starts at this byte.
+            if byte in (0x3B, 0x26, 0x7C, 0x3C, 0x3E):
+                self.phase = "skip"
+                self.word_start = True
+                self._skip(byte)
                 return
             if len(self.key) >= 64:
                 self.phase = "skip"
+                self._skip(byte)
                 return
             self.key.append(byte)
             return
         if self.phase == "tail":
             if byte in (0x20, 0x09):
+                self.word_start = True
                 return
-            if byte == 0x23:
-                self.phase = "skip"
-                self.comment = True
-                return
-            self.line_bad = True
+            # The value word is over. Do not keep its '$' for this byte.
+            self.dollar = False
+            self.escape = False
             self.phase = "skip"
             self.word_start = True
+            if byte != 0x23:
+                self.line_bad = True
+            self._skip(byte)
             return
         self._value(byte)
 
@@ -515,12 +526,19 @@ class Scan:
             and not self.ticks
         ):
             # Top-level redirect or list operator. Do not keep it for eval.
+            # Track the operator itself so a comment after it stays a comment.
             self.line_bad = True
+            self.dollar = False
+            self.escape = False
             self.phase = "skip"
             self.word_start = True
+            self._skip(byte)
             return
         if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
             self.phase = "tail"
+            self.dollar = False
+            self.escape = False
+            self.word_start = True
             return
         if self.dollar and byte == 0x28:
             self.depth += 1

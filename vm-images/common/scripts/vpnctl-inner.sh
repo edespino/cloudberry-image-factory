@@ -353,8 +353,32 @@ abandon_auth_dir() {
   rm -f -- "$loc" "${STATE_DIR}/auth.root"
 }
 
+# Return 0 when auth.root is absent or names the selected parent.
+# A symlink, a non-file, or a different path returns 1. This reads
+# only. Callers must run it before sudo and before any delete.
+auth_root_record_ok() {
+  local parent rootf recorded
+  parent="$(auth_parent)"
+  rootf="${STATE_DIR}/auth.root"
+  [[ -e "$rootf" || -L "$rootf" ]] || return 0
+  if [[ -L "$rootf" || ! -f "$rootf" ]]; then
+    echo "ERROR: refusing auth root record" >&2
+    return 1
+  fi
+  recorded=""
+  IFS= read -r -d '' recorded < "$rootf" || true
+  if [[ "$recorded" != "$parent" ]]; then
+    echo "ERROR: refusing auth root" >&2
+    return 1
+  fi
+  return 0
+}
+
 remove_vpn_secrets() {
   local loc token raw bytes parent rootf recorded
+  if ! auth_root_record_ok; then
+    return 1
+  fi
   rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
   loc="${STATE_DIR}/auth.location"
   [[ -e "$loc" || -L "$loc" ]] || return 0
@@ -626,6 +650,11 @@ finally:
 
 vpn_off() {
   init_state
+  # Stop before pid inspection. A changed root must not signal the
+  # running tunnel or remove its pid file.
+  if ! auth_root_record_ok; then
+    return 1
+  fi
   if [[ -f "$VPN_PID_FILE" ]]; then
     local pid
     pid="$(tr -cd '0-9' < "$VPN_PID_FILE" 2>/dev/null || true)"
