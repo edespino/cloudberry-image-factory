@@ -34,7 +34,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Drop symlink ancestors such as /var -> /private/var. The auth
+        # cleanup refuses every symlink component, including those.
+        self.root = Path(self.temporary.name).resolve()
         self.home = self.root / "home"
         self.home.mkdir()
         self.runtime = self.root / "runtime"
@@ -202,6 +204,12 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertNotIn('open(path, "r+b")', inner)
         self.assertNotIn('open(path, "wb")', inner)
         self.assertNotIn(': >"$kh"', inner)
+        self.assertIn("os.lstat", inner)
+        self.assertIn("os.O_NOFOLLOW", inner)
+        self.assertIn("pidfd_open", inner)
+        self.assertIn("pidfd_send_signal", inner)
+        self.assertNotIn("sudo kill", inner)
+        self.assertNotIn("sudo -n rm -f", inner)
         self.assertNotIn('encoding="utf-8", newline="\\n"', inner)
         self.assertNotIn("/tmp", inner)
         for source in (wrapper, inner):
@@ -505,7 +513,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("VPN disconnected", result.stdout)
-        self.assertIn("kill", self.sudo_log.read_text().split())
+        self.assertIn("pidfd_send_signal", self.sudo_log.read_text())
+        self.assert_no_kill()
         try:
             parent.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -872,6 +881,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "    exit 0\n"
             "    ;;\n"
             "  openvpn)\n"
+            "    if [ -n \"${OPENVPN_RC:-}\" ]; then\n"
+            "      exit \"$OPENVPN_RC\"\n"
+            "    fi\n"
             "    pidf=\"\"\n"
             "    logf=\"\"\n"
             "    prev=\"\"\n"
@@ -915,6 +927,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "    fi\n"
             "    cp -- \"$1\" \"$2\" || exit 1\n"
             "    chmod \"$mode\" \"$2\" || exit 1\n"
+            "    dir=$(dirname \"$2\")\n"
+            "    chmod a-x \"$dir\" || exit 1\n"
             "    exit 0\n"
             "    ;;\n"
             "  rm)\n"
@@ -934,6 +948,59 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "    exit 0\n"
             "    ;;\n"
             "  python3)\n"
+            "    script=$3\n"
+            "    case \"$script\" in\n"
+            "      *pidfd_open*)\n"
+            "        exit 1\n"
+            "        ;;\n"
+            "      *os.lstat*)\n"
+            "        path=$4\n"
+            "        uid=$5\n"
+            "        dir=$(dirname \"$path\")\n"
+            "        chmod 700 \"$dir\" || exit 1\n"
+            "        if [ -L \"$path\" ] || [ ! -f \"$path\" ]; then\n"
+            "          exit 1\n"
+            "        fi\n"
+            "        mode=$(/usr/bin/stat -c '%a' \"$path\" 2>/dev/null || /usr/bin/stat -f '%OLp' \"$path\")\n"
+            "        if [ \"$mode\" != 400 ]; then\n"
+            "          exit 1\n"
+            "        fi\n"
+            "        if [ \"$uid\" != \"${AUTH_STAT_UID:?}\" ]; then\n"
+            "          exit 1\n"
+            "        fi\n"
+            "        exit 0\n"
+            "        ;;\n"
+            "      *O_NOFOLLOW*)\n"
+            "        if [ \"${AUTH_DELETE_FAIL:-}\" = 1 ]; then\n"
+            "          exit 1\n"
+            "        fi\n"
+            "        parent=$4\n"
+            "        token=$5\n"
+            "        rest=${parent#/}\n"
+            "        acc=\"\"\n"
+            "        while [ -n \"$rest\" ]; do\n"
+            "          part=${rest%%/*}\n"
+            "          acc=\"$acc/$part\"\n"
+            "          if [ -L \"$acc\" ]; then\n"
+            "            exit 1\n"
+            "          fi\n"
+            "          if [ \"$rest\" = \"$part\" ]; then\n"
+            "            break\n"
+            "          fi\n"
+            "          rest=${rest#*/}\n"
+            "        done\n"
+            "        dir=\"$parent/$token\"\n"
+            "        if [ -L \"$dir\" ]; then\n"
+            "          exit 1\n"
+            "        fi\n"
+            "        if [ -d \"$dir\" ]; then\n"
+            "          chmod u+rwx \"$dir\" || exit 1\n"
+            "          rm -f -- \"$dir/auth.txt\"\n"
+            "          rmdir -- \"$dir\" 2>/dev/null || true\n"
+            "        fi\n"
+            "        exit 0\n"
+            "        ;;\n"
+            "    esac\n"
             "    exit 1\n"
             "    ;;\n"
             "esac\n"
@@ -979,6 +1046,10 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 "AUTH_ROOT": extra.get("AUTH_ROOT", str(auth_root)),
                 "AUTH_STAT_UID": extra.get("AUTH_STAT_UID", drop_uid),
             }
+            if "OPENVPN_RC" in extra:
+                env["OPENVPN_RC"] = extra["OPENVPN_RC"]
+            if "AUTH_DELETE_FAIL" in extra:
+                env["AUTH_DELETE_FAIL"] = extra["AUTH_DELETE_FAIL"]
             return self.run_inner("on", **env)
 
         def relocated(label: str, root: Path | None = None) -> tuple[Path, Path, Path]:
@@ -1034,7 +1105,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertFalse(path.parent.exists())
             self.assertFalse((state / "auth.location").exists())
-            self.assertIn(f"rm -f -- {path}", self.sudo_log.read_text())
+            self.assertIn("O_NOFOLLOW", self.sudo_log.read_text())
+            self.assertNotIn(f"rm -f -- {path}", self.sudo_log.read_text())
             self.assertEqual(stat.S_IMODE(auth_root.stat().st_mode), 0o711)
             self.assert_no_kill()
 
@@ -1306,6 +1378,81 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertIn("symlink", stopped.stderr)
             self.assertEqual(target.read_text(), "keep\n")
             self.assertTrue((state / "auth.location").is_symlink())
+
+        with self.subTest(label="openvpn-fails"):
+            result = connect("ovpn-fail", "user nobody\n" + remote, OPENVPN_RC="1")
+            state = self.root / "drop-ovpn-fail"
+            auth_root = self.root / "root-ovpn-fail"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("did not start", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+            assert_no_entries(auth_root)
+
+        with self.subTest(label="ancestor-symlink"):
+            real = self.root / "real-ancestor"
+            real.mkdir()
+            link = self.root / "link-ancestor"
+            link.symlink_to(real, target_is_directory=True)
+            auth_real = real / "authroot"
+            auth_real.mkdir()
+            auth_real.chmod(0o711)
+            state = self.root / "drop-ancestor"
+            state.mkdir()
+            state.chmod(0o700)
+            token = "c" * 32
+            planted = auth_real / token
+            planted.mkdir()
+            planted.chmod(0o700)
+            secret = planted / "auth.txt"
+            secret.write_text("user\nsecret\n")
+            secret.chmod(0o400)
+            (state / "auth.location").write_text(token)
+            (state / "auth.location").chmod(0o600)
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                VPNCTL_AUTH_ROOT=str(link / "authroot"),
+                AUTH_ROOT=str(auth_real),
+                AUTH_STAT_UID=drop_uid,
+            )
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual(secret.read_text(), "user\nsecret\n")
+            self.assertEqual((state / "auth.location").read_text(), token)
+            self.assertNotIn("rm -f", self.sudo_log.read_text())
+            self.assertIn("O_NOFOLLOW", self.sudo_log.read_text())
+
+        with self.subTest(label="delete-fails"):
+            state = self.root / "drop-delfail"
+            auth_root = self.root / "root-delfail"
+            state.mkdir()
+            state.chmod(0o700)
+            auth_root.mkdir()
+            auth_root.chmod(0o711)
+            token = "d" * 32
+            planted = auth_root / token
+            planted.mkdir()
+            planted.chmod(0o700)
+            secret = planted / "auth.txt"
+            secret.write_text("user\nsecret\n")
+            secret.chmod(0o400)
+            (state / "auth.location").write_text(token)
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            stopped = self.run_inner(
+                "off",
+                VPNCTL_STATE_DIR=str(state),
+                VPNCTL_AUTH_ROOT=str(auth_root),
+                AUTH_ROOT=str(auth_root),
+                AUTH_STAT_UID=drop_uid,
+                AUTH_DELETE_FAIL="1",
+            )
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), token)
 
     def test_known_hosts_append_keeps_a_record_without_a_newline(self) -> None:
         other, _fingerprint = self._public_line("other.example")
