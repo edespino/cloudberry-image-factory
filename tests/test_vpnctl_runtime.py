@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -175,9 +176,14 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("sudo -n python3", inner)
         self.assertNotIn("tr -d '[:space:]'", inner)
         self.assertIn("os.fsencode", inner)
+        self.assertIn("os.fsencode(auth)", inner)
         self.assertNotIn("part.decode", inner)
-        self.assertIn('open(path, "r+b")', inner)
+        self.assertIn("os.O_CREAT | os.O_APPEND", inner)
+        self.assertNotIn("os.O_TRUNC", inner)
+        self.assertNotIn('open(path, "r+b")', inner)
         self.assertNotIn('open(path, "wb")', inner)
+        self.assertNotIn(': >"$kh"', inner)
+        self.assertNotIn('encoding="utf-8", newline="\\n"', inner)
         self.assertNotIn("/tmp", inner)
         for source in (wrapper, inner):
             self.assertNotIn("op" + "://", source)
@@ -750,7 +756,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "#!/bin/sh\n"
             "stdin=$(cat)\n"
             "case \"$stdin\" in\n"
-            "  *'open(path, \"r+b\")'*)\n"
+            "  *'os.O_CREAT | os.O_APPEND'*)\n"
             "    if [ \"${FAIL_HOSTS_APPEND:-}\" = 1 ]; then\n"
             "      exit 37\n"
             "    fi\n"
@@ -768,6 +774,88 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(known.read_bytes(), original)
         self.assertNotIn(line, known.read_text())
+
+    def test_known_hosts_append_keeps_bytes_added_after_the_tail_read(self) -> None:
+        text = INNER.read_text()
+        marker = "python3 - \"$kh\" \"$supplied\" <<'PY'\n"
+        start = text.index(marker) + len(marker)
+        script = text[start:text.index("\nPY\n", start)]
+        line, _fingerprint = self._public_line("gitlab.example")
+        concurrent = b"concurrent.example ssh-ed25519 AAAACONCURRENT\n"
+        ssh_dir = self.home / ".ssh"
+        ssh_dir.mkdir(mode=0o700)
+        known = ssh_dir / "known_hosts"
+        real_read = os.read
+        real_open = os.open
+        real_write = os.write
+
+        def run(original: bytes) -> bytes:
+            known.write_bytes(original)
+            state = {"done": False}
+
+            def read(fd: int, n: int) -> bytes:
+                data = real_read(fd, n)
+                if not state["done"]:
+                    state["done"] = True
+                    extra = real_open(str(known), os.O_WRONLY | os.O_APPEND)
+                    try:
+                        if real_write(extra, concurrent) != len(concurrent):
+                            raise OSError("short concurrent write")
+                    finally:
+                        os.close(extra)
+                return data
+
+            with unittest.mock.patch("os.read", read), unittest.mock.patch.object(
+                sys, "argv", ["append", str(known), line]
+            ):
+                exec(compile(script, "append_known_host", "exec"), {"__name__": "append"})
+            return known.read_bytes()
+
+        missing_nl = run(b"old.example ssh-ed25519 AAAOLD")
+        self.assertTrue(missing_nl.startswith(b"old.example ssh-ed25519 AAAOLD"))
+        self.assertIn(concurrent, missing_nl)
+        self.assertIn(line.encode("utf-8") + b"\n", missing_nl)
+
+        with_nl = run(b"old.example ssh-ed25519 AAAOLD\n")
+        self.assertIn(b"old.example ssh-ed25519 AAAOLD\n", with_nl)
+        self.assertIn(concurrent, with_nl)
+        self.assertTrue(with_nl.endswith(line.encode("utf-8") + b"\n"))
+
+        known.unlink()
+        with unittest.mock.patch.object(sys, "argv", ["append", str(known), line]):
+            exec(compile(script, "append_known_host", "exec"), {"__name__": "append"})
+        self.assertEqual(known.read_bytes(), line.encode("utf-8") + b"\n")
+        self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o600)
+
+    def test_auth_directive_keeps_non_utf8_path_bytes(self) -> None:
+        text = INNER.read_text()
+        marker = "python3 - \"$VPN_CONFIG_FILE\" \"$VPN_AUTH_FILE\" <<'PY'\n"
+        start = text.index(marker) + len(marker)
+        script = text[start:text.index("\nPY\n", start)]
+        auth = "/var/state/" + "\udcff" + "/auth.txt"
+        auth_b = os.fsencode(auth)
+        config = self.root / "client.ovpn"
+        cases = {
+            "bare": b"client\nauth-user-pass\n",
+            "missing": b"client\n",
+            "bare-no-newline": b"client\nauth-user-pass",
+        }
+        for label, body in cases.items():
+            with self.subTest(label=label):
+                config.write_bytes(body)
+                with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+                    exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+                data = config.read_bytes()
+                self.assertIn(b"auth-user-pass " + auth_b + b"\n", data)
+                self.assertEqual(data.count(b"auth-user-pass "), 1)
+                self.assertIn(b"\xff", data)
+
+        config.write_bytes(b"client\nauth-user-pass /other/auth.txt\n")
+        with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+            exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+        data = config.read_bytes()
+        self.assertIn(b"auth-user-pass /other/auth.txt\n", data)
+        self.assertNotIn(auth_b, data)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()
