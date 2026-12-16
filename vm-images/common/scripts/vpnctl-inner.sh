@@ -341,15 +341,19 @@ if data and not data.endswith(b"\n"):
 lines = data.split(b"\n")[:-1]
 out = []
 seen = False
+def is_auth_user_pass(token):
+    # A config file accepts the command-line form with the leading dashes.
+    return token in (b"auth-user-pass", b"--auth-user-pass")
+
 quoted = quote_openvpn_arg(os.fsencode(auth))
 for line in lines:
     params = openvpn_params(line)
-    if params[:1] == [b"auth-user-pass"] and len(params) == 1:
+    if params and is_auth_user_pass(params[0]) and len(params) == 1:
         out.append(b"auth-user-pass " + quoted)
         seen = True
     else:
         out.append(line)
-        if params[:1] == [b"auth-user-pass"]:
+        if params and is_auth_user_pass(params[0]):
             seen = True
 if not seen:
     out.append(b"auth-user-pass " + quoted)
@@ -568,10 +572,11 @@ install_gitlab_host_trust() {
   [[ -d "${HOME}/.ssh" && ! -L "${HOME}/.ssh" ]] || die "refusing ~/.ssh"
   if [[ -e "$kh" ]]; then
     [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
-    chmod 600 "$kh" || die "cannot set known_hosts mode 600"
   elif [[ -L "$kh" ]]; then
     die "refusing known_hosts"
   fi
+  # chmod runs only after the append. Doing it first would change the
+  # mode when the open or the write fails.
   # O_CREAT|O_APPEND creates without truncating. The same write
   # carries a leading newline, so a concurrent partial record is not
   # joined to the GitLab line. A saved "already ends in newline"

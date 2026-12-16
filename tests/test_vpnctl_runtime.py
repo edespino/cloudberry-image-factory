@@ -182,6 +182,9 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn('payload = b"\\n" + line + b"\\n"', inner)
         self.assertNotIn("needs_nl", inner)
         self.assertIn("quote_openvpn_arg", inner)
+        self.assertIn('b"--auth-user-pass"', inner)
+        self.assertNotIn('chmod 600 "$kh" || die', inner)
+        self.assertIn('chmod 600 "$kh" || return 1', inner)
         self.assertNotIn("os.O_TRUNC", inner)
         self.assertNotIn('open(path, "r+b")', inner)
         self.assertNotIn('open(path, "wb")', inner)
@@ -749,6 +752,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         known = ssh_dir / "known_hosts"
         original = (other + "\n").encode("utf-8")
         known.write_bytes(original)
+        known.chmod(0o644)
         supplied = self.root / "gitlab-known-host"
         supplied.write_text(line + "\n")
         supplied.chmod(0o600)
@@ -777,6 +781,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(known.read_bytes(), original)
         self.assertNotIn(line, known.read_text())
+        self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o644)
 
     def test_known_hosts_append_separates_a_partial_concurrent_record(self) -> None:
         text = INNER.read_text()
@@ -848,6 +853,8 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "bare-no-newline": b"client\nauth-user-pass",
             "hash-comment": b"client\nauth-user-pass # comment\n",
             "semicolon-comment": b"client\nauth-user-pass ; note\n",
+            "dashed-bare": b"client\n--auth-user-pass\n",
+            "dashed-comment": b"client\n--auth-user-pass # comment\n",
         }
         for label, body in cases.items():
             with self.subTest(label=label):
@@ -857,6 +864,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 data = config.read_bytes()
                 self.assertIn(quoted, data)
                 self.assertEqual(data.count(b"auth-user-pass "), 1)
+                self.assertNotIn(b"--auth-user-pass", data)
                 self.assertNotIn(b"auth-user-pass " + auth_b + b"\n", data)
 
         spaced = "/var/state/" + "\udcff" + " dir/auth.txt"
@@ -878,7 +886,15 @@ class VpnctlRuntimeTests(unittest.TestCase):
         data = config.read_bytes()
         self.assertIn(b"auth-user-pass /other/auth.txt # comment\n", data)
         self.assertNotIn(auth_b, data)
-        self.assertEqual(data.count(b"auth-user-pass "), 1)
+        self.assertEqual(data.count(b"auth-user-pass"), 1)
+
+        config.write_bytes(b"client\n--auth-user-pass /other/auth.txt\n")
+        with unittest.mock.patch.object(sys, "argv", ["attach", str(config), auth]):
+            exec(compile(script, "attach_auth_user_pass", "exec"), {"__name__": "attach"})
+        data = config.read_bytes()
+        self.assertEqual(data, b"client\n--auth-user-pass /other/auth.txt\n")
+        self.assertNotIn(auth_b, data)
+        self.assertEqual(data.count(b"auth-user-pass"), 1)
 
     def test_identity_matches_non_utf8_state_paths(self) -> None:
         text = INNER.read_text()
