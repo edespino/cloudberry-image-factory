@@ -91,6 +91,82 @@ try_load_local_secrets() {
   return 1
 }
 
+# Print VPNCTL_AUTH_ROOT from a credentials file. Do not source the file:
+# off must not execute it or take the password into this process.
+# Exit 2 when the assignment is absent. Exit 1 when the value is not an
+# absolute directory path.
+read_auth_root_value() {
+  python3 - "$1" <<'PY'
+import sys
+path = sys.argv[1]
+with open(path, "rb") as handle:
+    data = handle.read()
+found = None
+for raw in data.splitlines():
+    line = raw.strip()
+    if line.startswith(b"export"):
+        rest = line[len(b"export"):]
+        if not rest or rest[:1] not in (b" ", b"\t"):
+            continue
+        line = rest.strip()
+    prefix = b"VPNCTL_AUTH_ROOT="
+    if not line.startswith(prefix):
+        continue
+    value = line[len(prefix):]
+    if value.startswith(b"'") or value.startswith(b'"'):
+        quote = value[:1]
+        if len(value) < 2 or not value.endswith(quote) or quote in value[1:-1]:
+            raise SystemExit(1)
+        value = value[1:-1]
+    else:
+        value = value.split(b" #", 1)[0].strip()
+        if not value or b" " in value or b"\t" in value:
+            raise SystemExit(1)
+    found = value
+if found is None:
+    raise SystemExit(2)
+if (
+    not found.startswith(b"/")
+    or found.endswith(b"/")
+    or b"\0" in found
+    or b"\n" in found
+    or b"\r" in found
+):
+    raise SystemExit(1)
+sys.stdout.buffer.write(found)
+PY
+}
+
+# Use the same file on would have sourced, but only for this one assignment.
+# An unsafe file fails before cleanup, so a pointer is not dropped while the
+# credential remains under another root.
+load_auth_root_for_off() {
+  [[ -n "${VPNCTL_AUTH_ROOT:-}" ]] && return 0
+  local chosen=""
+  if [[ -n "${ENV_FILE:-}" ]]; then
+    [[ "$ENV_FILE" == /* ]] || die "credentials path must be absolute"
+    if [[ -e "$ENV_FILE" || -L "$ENV_FILE" ]]; then
+      chosen="$ENV_FILE"
+    fi
+  fi
+  if [[ -z "$chosen" && ( -e "$HOST_CREDS" || -L "$HOST_CREDS" ) ]]; then
+    chosen="$HOST_CREDS"
+  fi
+  [[ -n "$chosen" ]] || return 0
+  [[ -f "$chosen" && ! -L "$chosen" ]] || die "refusing $chosen"
+  local mode owner value rc
+  mode="$(file_mode "$chosen")" || die "cannot stat $chosen"
+  owner="$(file_owner "$chosen")" || die "cannot stat $chosen"
+  [[ "$owner" == "$(id -u)" ]] || die "refusing $chosen (owner uid mismatch)"
+  [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing $chosen (mode $mode; require 600 or 400)"
+  value="$(read_auth_root_value "$chosen")" && rc=0 || rc=$?
+  if [[ "$rc" -eq 2 ]]; then
+    return 0
+  fi
+  [[ "$rc" -eq 0 ]] || die "refusing auth root in credentials file"
+  export VPNCTL_AUTH_ROOT="$value"
+}
+
 # Print the account address on stdout. Never include it in an error.
 read_op_account() {
   local mode owner line raw extra
@@ -223,7 +299,11 @@ main() {
 
   case "$cmd" in
     doctor) cmd_doctor ;;
-    status|off) "$INNER" "$cmd" ;;
+    status) "$INNER" "$cmd" ;;
+    off)
+      load_auth_root_for_off
+      "$INNER" "$cmd"
+      ;;
     on|verify)
       local tunnel_up=0
       if [[ "$cmd" == "on" ]] && "$INNER" status >/dev/null 2>&1; then

@@ -232,26 +232,6 @@ auth_root_ok() {
   return 1
 }
 
-# Open the auth file as root. The directory is mode 0700 and owned by the
-# profile user, so the caller cannot search it. lstat does not follow a symlink.
-auth_file_private() {
-  local path="$1" uid="$2"
-  sudo -n python3 -c '
-import os, stat, sys
-path, uid = sys.argv[1], sys.argv[2]
-try:
-    info = os.lstat(path)
-except OSError:
-    raise SystemExit(1)
-if not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
-    raise SystemExit(1)
-if str(info.st_uid) != uid:
-    raise SystemExit(1)
-if stat.S_IMODE(info.st_mode) != 0o400:
-    raise SystemExit(1)
-' "$path" "$uid"
-}
-
 # Walk from / with O_NOFOLLOW. A symlink ancestor must not redirect the unlink.
 # Missing auth.txt is success. unlink removes a symlink and does not follow it.
 delete_relocated_auth() {
@@ -377,22 +357,62 @@ remove_vpn_secrets() {
   rm -f "$loc"
 }
 
-# Exit 0 when every component is a real directory. Exit 2 when a component
-# is missing. Exit 1 when a component is a symlink. install follows a symlink
-# ancestor, and cleanup will not, so refuse before creating anything.
-auth_root_nofollow() {
+# Create the auth directory and file on the descriptors opened with
+# O_NOFOLLOW. A later path lookup could follow a symlink that cleanup rejects.
+# Every directory from / through the auth root must be searchable by the
+# profile user, because root can traverse a directory that user cannot.
+place_auth_tree() {
   sudo -n python3 -c '
 # walk-auth-root
-import os, sys
-parent = sys.argv[1]
-if not parent.startswith("/") or parent.endswith("/") or "\0" in parent:
+import os, pwd, stat, sys
+parent, token, src, uid_s, user = sys.argv[1:]
+try:
+    uid = int(uid_s)
+except ValueError:
     raise SystemExit(1)
+hexdigits = "0123456789abcdef"
+if len(token) != 32 or any(ch not in hexdigits for ch in token):
+    raise SystemExit(1)
+if (
+    not parent.startswith("/")
+    or parent.endswith("/")
+    or "\0" in parent
+    or "\0" in src
+):
+    raise SystemExit(1)
+try:
+    if user.isdigit():
+        record = pwd.getpwuid(uid)
+    else:
+        record = pwd.getpwnam(user)
+    if record.pw_uid != uid:
+        raise KeyError
+except (KeyError, OSError, OverflowError):
+    raise SystemExit(1)
+try:
+    groups = set(os.getgrouplist(record.pw_name, record.pw_gid))
+except (OSError, OverflowError):
+    # A gid that does not fit the platform uid type cannot be checked.
+    # Leave the group bit unused so the directory is not treated as searchable.
+    groups = set()
+
+def searchable(info):
+    mode = stat.S_IMODE(info.st_mode)
+    if info.st_uid == uid:
+        return mode & 0o100
+    if info.st_gid in groups:
+        return mode & 0o010
+    return mode & 0o001
+
 flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 try:
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
 except OSError:
     raise SystemExit(1)
 try:
+    if not searchable(os.fstat(fd)):
+        sys.stderr.write("ERROR: auth root is not traversable by the profile user\n")
+        raise SystemExit(1)
     parts = [part for part in parent.split("/") if part != ""]
     if not parts:
         raise SystemExit(1)
@@ -402,33 +422,77 @@ try:
         try:
             nxt = os.open(part, flags, dir_fd=fd)
         except FileNotFoundError:
-            raise SystemExit(2)
+            try:
+                os.mkdir(part, 0o711, dir_fd=fd)
+                nxt = os.open(part, flags, dir_fd=fd)
+                os.fchmod(nxt, 0o711)
+            except OSError:
+                raise SystemExit(1)
         except OSError:
+            sys.stderr.write("ERROR: refusing auth root symlink\n")
             raise SystemExit(1)
         os.close(fd)
         fd = nxt
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or not searchable(info):
+            sys.stderr.write("ERROR: auth root is not traversable by the profile user\n")
+            raise SystemExit(1)
+    child = None
+    auth = None
+    ok = False
+    try:
+        try:
+            os.mkdir(token, 0o700, dir_fd=fd)
+            child = os.open(token, flags, dir_fd=fd)
+        except OSError:
+            raise SystemExit(1)
+        try:
+            os.fchown(child, uid, -1)
+            os.fchmod(child, 0o700)
+            info = os.fstat(child)
+            if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+                raise OSError
+            auth = os.open(
+                "auth.txt",
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o400,
+                dir_fd=child,
+            )
+            with open(src, "rb") as handle:
+                data = handle.read()
+            if os.write(auth, data) != len(data):
+                raise OSError
+            os.fchown(auth, uid, -1)
+            os.fchmod(auth, 0o400)
+            info = os.fstat(auth)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != uid
+                or stat.S_IMODE(info.st_mode) != 0o400
+            ):
+                raise OSError
+            ok = True
+        except (OSError, OverflowError):
+            sys.stderr.write("ERROR: auth file owner is not the profile user\n")
+            raise SystemExit(1)
+    finally:
+        if auth is not None:
+            os.close(auth)
+            if not ok:
+                try:
+                    os.remove("auth.txt", dir_fd=child)
+                except OSError:
+                    pass
+        if child is not None:
+            os.close(child)
+        if not ok:
+            try:
+                os.rmdir(token, dir_fd=fd)
+            except OSError:
+                pass
 finally:
     os.close(fd)
-' "$1"
-}
-
-auth_root_prepare() {
-  local parent="$1" status=0
-  auth_root_nofollow "$parent" || status=$?
-  if [[ "$status" -eq 0 ]]; then
-    return 0
-  fi
-  if [[ "$status" -ne 2 ]]; then
-    echo "ERROR: refusing auth root symlink" >&2
-    return 1
-  fi
-  sudo -n install -d -o root -g root -m 711 -- "$parent" || return 1
-  status=0
-  auth_root_nofollow "$parent" || status=$?
-  if [[ "$status" -ne 0 ]]; then
-    echo "ERROR: refusing auth root symlink" >&2
-    return 1
-  fi
+' "$1" "$2" "$3" "$4" "$5"
 }
 
 # Hold one pidfd from the check through escalation. A later open of the
@@ -1032,24 +1096,28 @@ PY
   parent="$(auth_parent)"
   auth_root_ok "$parent" \
     || { echo "ERROR: auth root must be an absolute directory" >&2; return 1; }
-  if [[ -L "$parent" ]]; then
-    echo "ERROR: refusing auth root symlink" >&2
-    return 1
+  # An existing root is checked here. A missing root is created on the
+  # same descriptors that write the credential, mode 0711, so a symlink
+  # cannot appear between the check and the create.
+  if [[ -e "$parent" || -L "$parent" ]]; then
+    if [[ -L "$parent" ]]; then
+      echo "ERROR: refusing auth root symlink" >&2
+      return 1
+    fi
+    if [[ ! -d "$parent" ]]; then
+      echo "ERROR: auth root is not a directory" >&2
+      return 1
+    fi
+    owner="$(file_owner "$parent")" || return 1
+    mode="$(file_mode "$parent")" || return 1
+    mode=$((10#$mode))
+    grp=$(((mode / 10) % 10))
+    oth=$((mode % 10))
+    [[ $((grp & 2)) -eq 0 && $((oth & 2)) -eq 0 && $((oth & 1)) -eq 1 ]] \
+      || { echo "ERROR: auth root is not a private traversable directory" >&2; return 1; }
+    [[ "$owner" == 0 || "$owner" == "$(id -u)" ]] \
+      || { echo "ERROR: auth root has an unexpected owner" >&2; return 1; }
   fi
-  auth_root_prepare "$parent" || return 1
-  if [[ -L "$parent" || ! -d "$parent" ]]; then
-    echo "ERROR: auth root is not a directory" >&2
-    return 1
-  fi
-  owner="$(file_owner "$parent")" || return 1
-  mode="$(file_mode "$parent")" || return 1
-  mode=$((10#$mode))
-  grp=$(((mode / 10) % 10))
-  oth=$((mode % 10))
-  [[ $((grp & 2)) -eq 0 && $((oth & 2)) -eq 0 && $((oth & 1)) -eq 1 ]] \
-    || { echo "ERROR: auth root is not a private traversable directory" >&2; return 1; }
-  [[ "$owner" == 0 || "$owner" == "$(id -u)" ]] \
-    || { echo "ERROR: auth root has an unexpected owner" >&2; return 1; }
   token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
   [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
   dir="${parent}/${token}"
@@ -1058,32 +1126,12 @@ PY
     return 1
   fi
   src="$VPN_AUTH_FILE"
-  sudo -n install -d -o "$drop_user" -m 700 -- "$dir" || return 1
-  if [[ -L "$dir" || ! -d "$dir" ]]; then
-    echo "ERROR: auth directory was not installed" >&2
-    abandon_auth_dir "$parent" "$token" || return 1
-    return 1
-  fi
-  # Owner and mode of the directory do not require search permission.
-  # The file check runs as root after the install, below.
-  if [[ "$(file_owner "$dir")" != "$drop_uid" ]]; then
-    echo "ERROR: auth file owner is not the profile user" >&2
-    abandon_auth_dir "$parent" "$token" || return 1
-    return 1
-  fi
-  dir_mode="$(file_mode "$dir" || true)"
-  if [[ "$dir_mode" != 700 ]]; then
-    echo "ERROR: auth file mode is not private to the profile user" >&2
-    abandon_auth_dir "$parent" "$token" || return 1
-    return 1
-  fi
-  if ! sudo -n install -o "$drop_user" -m 400 -- "$src" "${dir}/auth.txt"; then
-    abandon_auth_dir "$parent" "$token" || return 1
-    return 1
-  fi
-  if ! auth_file_private "${dir}/auth.txt" "$drop_uid"; then
-    echo "ERROR: auth file is not private to the profile user" >&2
-    abandon_auth_dir "$parent" "$token" || return 1
+  if ! place_auth_tree "$parent" "$token" "$src" "$drop_uid" "$drop_user"; then
+    # A failed create removes its own token directory. abandon records a
+    # pointer first, so call it only when a directory is still there.
+    if [[ -e "$dir" || -L "$dir" ]]; then
+      abandon_auth_dir "$parent" "$token" || return 1
+    fi
     return 1
   fi
   if ! printf '%s' "$token" > "${STATE_DIR}/auth.location"; then
