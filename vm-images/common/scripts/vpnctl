@@ -95,12 +95,14 @@ try_load_local_secrets() {
 # Exit 2 when the path is absent. Exit 1 when the file is unsafe.
 # Exit 0 when the auth root is absent or a literal path.
 # Exit 4 when an auth-root assignment is present but not a literal path.
-# stdout is five header lines, then the payload. The headers are the
-# status of VPN_USERNAME, VPN_PASSWORD, VPN_OVPN, and VPN_CONFIG_BASE64
-# (unset, set, empty, or bad) and the root kind (none, literal, expand,
-# or bad). A literal payload is the decoded path. An expand payload is
-# the earlier non-secret assignments plus the auth-root line. The
-# password is not retained.
+# stdout is four secret statuses (unset, set, empty, or bad), the root
+# kind (none, literal, expand, or bad), and a carry status (ok or bad).
+# Then a decimal length, the winning payload, a decimal length, and the
+# carry script. One trailing newline is removed from each blob before
+# its length is counted, because command substitution would remove it.
+# A literal payload is the decoded path. An expand payload is the safe
+# assignments up through that auth root. The carry is every safe
+# assignment in the file. The password is not retained.
 read_auth_root_value() {
   python3 - "$1" "$2" <<'PY'
 import fcntl, os, stat, sys
@@ -136,7 +138,7 @@ class Scan:
         self.phase = "lead"
         self.key = bytearray()
         self.payload = bytearray()
-        self.style = ""
+        self.decoded = bytearray()
         self.open_quote = False
         self.escape = False
         self.depth = 0
@@ -159,14 +161,35 @@ class Scan:
         self._reset()
 
     def _append(self, byte):
-        # Secret values are counted, not stored.
+        # Secret values are counted, not stored. payload is the raw word.
         if self.secret_name is not None or self.line_bad:
             return
         if len(self.payload) >= 4096:
             self.line_bad = True
             self.payload.clear()
+            self.decoded.clear()
             return
         self.payload.append(byte)
+
+    def _dec(self, byte):
+        if self.secret_name is not None or self.line_bad:
+            return
+        if len(self.decoded) >= 4096:
+            self.line_bad = True
+            self.payload.clear()
+            self.decoded.clear()
+            return
+        self.decoded.append(byte)
+
+    def _append_replay(self, line):
+        if self.replay_broken or b"\0" in line:
+            self.replay_broken = True
+            return False
+        if len(self.replay) + len(line) > 4096:
+            self.replay_broken = True
+            return False
+        self.replay.extend(line)
+        return True
 
     def _commit(self):
         if self.committed:
@@ -187,70 +210,66 @@ class Scan:
             self._remember()
 
     def _commit_root(self):
-        if self.line_bad or self.open_quote or self.escape:
-            self.root_kind = "bad"
-            self.root_raw = b""
-            return
         raw = bytes(self.payload)
-        if b"\n" in raw or b"\r" in raw or b"\0" in raw:
+        decoded = bytes(self.decoded)
+        failed = (
+            self.line_bad
+            or self.open_quote
+            or self.escape
+            or b"\n" in raw
+            or b"\r" in raw
+            or b"\0" in raw
+            or b"\n" in decoded
+            or b"\r" in decoded
+            or b"\0" in decoded
+        )
+        if failed:
             self.root_kind = "bad"
             self.root_raw = b""
+            self.replay_broken = True
             return
-        if self.style == "single":
-            if len(raw) < 2 or raw[:1] != b"'" or raw[-1:] != b"'":
-                self.root_kind = "bad"
-                self.root_raw = b""
-                return
-            self.root_kind = "literal"
-            self.root_raw = raw[1:-1]
-            return
-        if self.style == "double":
-            if len(raw) < 2 or raw[:1] != b'"' or raw[-1:] != b'"':
-                self.root_kind = "bad"
-                self.root_raw = b""
-                return
-            if self.special:
-                self._set_expand(raw)
-                return
-            self.root_kind = "literal"
-            self.root_raw = decode_dquote(raw)
-            return
+        # Record the raw word so a later root sees the value source applied.
+        recorded = self._append_replay(b"VPNCTL_AUTH_ROOT=" + raw + b"\n")
         if self.special or raw.startswith(b"~"):
-            self._set_expand(raw)
+            if not recorded or self.replay_broken:
+                self.root_kind = "bad"
+                self.root_raw = b""
+                return
+            script = bytes(self.replay)
+            if references_secret(script) or b"\0" in script:
+                self.root_kind = "bad"
+                self.root_raw = b""
+                self.replay_broken = True
+                return
+            self.root_kind = "expand"
+            self.root_raw = script
+            return
+        if not acceptable(decoded):
+            self.root_kind = "bad"
+            self.root_raw = b""
             return
         self.root_kind = "literal"
-        self.root_raw = raw
-
-    def _set_expand(self, raw):
-        if self.replay_broken or b"\0" in raw:
-            self.root_kind = "bad"
-            self.root_raw = b""
-            return
-        script = bytes(self.replay) + b"VPNCTL_AUTH_ROOT=" + raw + b"\n"
-        if len(script) > 4096:
-            self.root_kind = "bad"
-            self.root_raw = b""
-            return
-        self.root_kind = "expand"
-        self.root_raw = script
+        self.root_raw = decoded
 
     def _remember(self):
         # Keep a safe assignment so a later auth root can expand it.
         # A secret value is never copied into this script.
-        if self.line_bad or not shell_name(self.assign_name):
+        if (
+            self.line_bad
+            or self.open_quote
+            or self.escape
+            or not shell_name(self.assign_name)
+        ):
             self.replay_broken = True
             return
         line = self.assign_name + b"=" + bytes(self.payload) + b"\n"
-        if b"\0" in line or len(self.replay) + len(line) > 4096:
-            self.replay_broken = True
-            return
-        self.replay.extend(line)
+        self._append_replay(line)
 
     def _take_key(self):
         name = bytes(self.key)
         self.key.clear()
         self.payload.clear()
-        self.style = ""
+        self.decoded.clear()
         self.open_quote = False
         self.escape = False
         self.depth = 0
@@ -312,46 +331,39 @@ class Scan:
             return
         self._value(byte)
 
+    def _quoted_break(self, byte):
+        self.nonempty = True
+        if byte in (0x0A, 0x0D) and self.is_root:
+            self.line_bad = True
+            return True
+        return False
+
     def _value(self, byte):
-        if self.style == "" and not self.open_quote and not self.escape and not self.nonempty and not self.special:
+        # Adjacent quotes are one word. Quote marks are syntax, not path bytes.
+        if self.open_quote == "single":
+            self._append(byte)
+            if self._quoted_break(byte):
+                return
             if byte == 0x27:
-                self.style = "single"
-                self.open_quote = True
-                self._append(byte)
-                return
-            if byte == 0x22:
-                self.style = "double"
-                self.open_quote = True
-                self._append(byte)
-                return
-            self.style = "plain"
-        if self.style == "single":
-            if byte in (0x0A, 0x0D):
-                self.nonempty = True
-                if self.is_root:
-                    self.line_bad = True
-                    return
-                self._append(byte)
-                return
-            self._append(byte)
-            if byte == 0x27 and self.open_quote:
                 self.open_quote = False
-                self.phase = "tail"
                 return
-            self.nonempty = True
+            self._dec(byte)
             return
-        if self.style == "double":
-            if byte in (0x0A, 0x0D):
-                self.nonempty = True
-                self.escape = False
-                if self.is_root:
-                    self.line_bad = True
-                    return
-                self._append(byte)
-                return
+        if self.open_quote == "double":
             self._append(byte)
+            if byte in (0x0A, 0x0D):
+                self.escape = False
+                if self._quoted_break(byte):
+                    return
+                self._dec(byte)
+                return
             if self.escape:
                 self.escape = False
+                if byte in b"$`\"\\":
+                    self._dec(byte)
+                else:
+                    self._dec(0x5C)
+                    self._dec(byte)
                 self.nonempty = True
                 return
             if byte == 0x5C:
@@ -359,56 +371,100 @@ class Scan:
                 return
             if byte == 0x22:
                 self.open_quote = False
-                self.phase = "tail"
+                self.nonempty = True
                 return
             if byte in (0x24, 0x60):
                 self.special = True
-                return
+            self._dec(byte)
             self.nonempty = True
+            return
+        if self.open_quote == "ansi":
+            self._append(byte)
+            if self.escape:
+                self.escape = False
+                self.nonempty = True
+                return
+            if byte == 0x5C:
+                self.escape = True
+                self.nonempty = True
+                return
+            if byte == 0x27:
+                self.open_quote = False
+                return
+            self._quoted_break(byte)
             return
         if self.escape:
             self.escape = False
             self._append(byte)
+            self._dec(byte)
+            self.special = True
             self.nonempty = True
             return
         if (
-            byte in (0x3B, 0x26, 0x7C)
+            byte in (0x3B, 0x26, 0x7C, 0x3C, 0x3E)
             and self.depth == 0
             and not self.ticks
         ):
+            # Top-level redirect or list operator. Do not keep it for eval.
             self.line_bad = True
             self.phase = "skip"
             return
         if byte in (0x20, 0x09) and self.depth == 0 and not self.ticks:
             self.phase = "tail"
             return
-        self._append(byte)
-        if byte == 0x5C:
-            self.escape = True
-            self.special = True
-            return
         if self.dollar and byte == 0x28:
             self.depth += 1
             self.dollar = False
             self.special = True
+            self._append(byte)
+            self._dec(byte)
+            self.nonempty = True
+            return
+        if self.dollar and byte == 0x27 and not self.ticks:
+            self.dollar = False
+            self.special = True
+            self.open_quote = "ansi"
+            self._append(byte)
+            self.nonempty = True
+            return
+        if byte == 0x27 and not self.ticks:
+            self.dollar = False
+            self.open_quote = "single"
+            self._append(byte)
+            self.nonempty = True
+            return
+        if byte == 0x22 and not self.ticks:
+            self.dollar = False
+            self.open_quote = "double"
+            self._append(byte)
+            self.nonempty = True
             return
         self.dollar = False
+        self._append(byte)
+        if byte == 0x5C:
+            self.escape = True
+            self.special = True
+            self.nonempty = True
+            return
         if byte == 0x24:
             self.dollar = True
             self.special = True
+            self._dec(byte)
+            self.nonempty = True
             return
         if byte == 0x60:
             self.ticks = not self.ticks
             self.special = True
+            self._dec(byte)
+            self.nonempty = True
             return
         if self.depth > 0 and byte == 0x28:
             self.depth += 1
-            return
-        if self.depth > 0 and byte == 0x29:
+        elif self.depth > 0 and byte == 0x29:
             self.depth -= 1
-            return
-        if byte == 0x7E and not self.nonempty:
+        elif byte == 0x7E and not self.nonempty:
             self.special = True
+        self._dec(byte)
         self.nonempty = True
 
 def shell_name(name):
@@ -427,18 +483,84 @@ def shell_name(name):
             return False
     return True
 
-def decode_dquote(raw):
-    body = raw[1:-1]
-    out = bytearray()
+SECRET_NAMES = (
+    b"VPN_PASSWORD",
+    b"VPN_USERNAME",
+    b"VPN_OVPN",
+    b"VPN_CONFIG_BASE64",
+)
+
+def ident_at(buf, i):
+    if i >= len(buf):
+        return b"", i
+    first = buf[i]
+    if not (65 <= first <= 90 or 97 <= first <= 122 or first == 95):
+        return b"", i
+    j = i + 1
+    while j < len(buf):
+        cur = buf[j]
+        if not (
+            48 <= cur <= 57
+            or 65 <= cur <= 90
+            or 97 <= cur <= 122
+            or cur == 95
+        ):
+            break
+        j += 1
+    return buf[i:j], j
+
+def references_secret(script):
+    # $NAME and ${NAME...} outside single quotes. A longer name does not match.
+    # A default such as ${NAME:-path} still names the parameter.
     i = 0
-    while i < len(body):
-        if body[i] == 0x5C and i + 1 < len(body) and body[i + 1] in b"$`\"\\":
-            out.append(body[i + 1])
-            i += 2
+    n = len(script)
+    in_single = False
+    in_double = False
+    while i < n:
+        cur = script[i]
+        if in_single:
+            if cur == 0x27:
+                in_single = False
+            i += 1
             continue
-        out.append(body[i])
+        if cur == 0x5C:
+            i += 2 if i + 1 < n else 1
+            continue
+        if cur == 0x24 and i + 1 < n and script[i + 1] == 0x27 and not in_double:
+            i += 2
+            while i < n:
+                if script[i] == 0x5C and i + 1 < n:
+                    i += 2
+                    continue
+                if script[i] == 0x27:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if cur == 0x27 and not in_double:
+            in_single = True
+            i += 1
+            continue
+        if cur == 0x22:
+            in_double = not in_double
+            i += 1
+            continue
+        if cur == 0x24:
+            if i + 1 < n and script[i + 1] == 0x7B:
+                j = i + 2
+                if j < n and script[j] in (0x23, 0x21):
+                    name, _end = ident_at(script, j + 1)
+                    if name in SECRET_NAMES:
+                        return True
+                name, _end = ident_at(script, j)
+                if name in SECRET_NAMES:
+                    return True
+            else:
+                name, _end = ident_at(script, i + 1)
+                if name in SECRET_NAMES:
+                    return True
         i += 1
-    return bytes(out)
+    return False
 
 def acceptable(path):
     return (
@@ -504,13 +626,27 @@ if kind == "literal" and not acceptable(payload):
     payload = b""
     rc = 4
 elif kind == "expand":
-    if (not payload) or b"\0" in payload:
+    if (not payload) or b"\0" in payload or references_secret(payload):
         kind = "bad"
         payload = b""
+        scan.replay_broken = True
     rc = 4
 elif kind == "bad":
     payload = b""
     rc = 4
+
+carry = bytes(scan.replay)
+if references_secret(carry):
+    scan.replay_broken = True
+
+def strip_nl(blob):
+    if blob.endswith(b"\n"):
+        return blob[:-1]
+    return blob
+
+win = strip_nl(payload)
+carry_out = strip_nl(carry)
+carry_state = b"bad" if scan.replay_broken else b"ok"
 
 def status_line(name):
     return scan.status[name].encode("ascii")
@@ -526,15 +662,25 @@ sys.stdout.buffer.write(
     + b"\n"
     + kind.encode("ascii")
     + b"\n"
-    + payload
+    + carry_state
+    + b"\n"
+    + str(len(win)).encode("ascii")
+    + b"\n"
+    + win
+    + b"\n"
+    + str(len(carry_out)).encode("ascii")
+    + b"\n"
+    + carry_out
 )
 raise SystemExit(rc)
 PY
 }
 
 # Expand the auth-root assignment the way source would, including earlier
-# non-secret assignments from that file. Secret values are unset in this
-# subshell so they are not copied into the path. Other lines are not run.
+# safe assignments. Secret values are unset in this subshell so they are
+# not copied into the path. Other lines are not run. A parameter default
+# can still expand when the name is unset, so the caller refuses a script
+# that names a secret before eval.
 expand_auth_rhs() {
   local script="$1"
   (
@@ -560,7 +706,8 @@ load_auth_root_for_off() {
   have_secrets && return 0
   local root="" root_bad=0 file_rc=0
   local inspect_user="" inspect_pass="" inspect_ovpn="" inspect_b64=""
-  local inspect_status="" inspect_payload=""
+  local inspect_status="" inspect_payload="" inspect_carry_state="" inspect_carry=""
+  local prior_carry="" prior_bad=0
   local st_user="" st_pass="" st_ovpn="" st_b64=""
 
   env_key_status() {
@@ -583,7 +730,7 @@ load_auth_root_for_off() {
   }
 
   read_one() {
-    local f="$1" out="" rc=0 rest=""
+    local f="$1" out="" rc=0 rest="" win_len="" carry_len=""
     [[ "$f" == /* ]] || die "credentials path must be absolute"
     out="$(read_auth_root_value "$f" "$(id -u)")" && rc=0 || rc=$?
     if [[ "$rc" -eq 2 ]]; then
@@ -604,13 +751,55 @@ load_auth_root_for_off() {
     [[ "$rest" == *$'\n'* ]] || die "refusing $f"
     inspect_b64="${rest%%$'\n'*}"
     rest="${rest#*$'\n'}"
-    if [[ "$rest" == *$'\n'* ]]; then
-      inspect_status="${rest%%$'\n'*}"
-      inspect_payload="${rest#*$'\n'}"
-    else
-      inspect_status="$rest"
-      inspect_payload=""
+    [[ "$rest" == *$'\n'* ]] || die "refusing $f"
+    inspect_status="${rest%%$'\n'*}"
+    rest="${rest#*$'\n'}"
+    [[ "$rest" == *$'\n'* ]] || die "refusing $f"
+    inspect_carry_state="${rest%%$'\n'*}"
+    rest="${rest#*$'\n'}"
+    [[ "$rest" == *$'\n'* ]] || die "refusing $f"
+    win_len="${rest%%$'\n'*}"
+    rest="${rest#*$'\n'}"
+    case "$win_len" in
+      ''|*[!0-9]*) die "refusing $f" ;;
+    esac
+    if (( ${#win_len} > 4 )); then
+      die "refusing $f"
     fi
+    win_len=$((10#$win_len))
+    if (( win_len > 4096 )); then
+      die "refusing $f"
+    fi
+    if (( ${#rest} < win_len + 1 )); then
+      die "refusing $f"
+    fi
+    inspect_payload="${rest:0:win_len}"
+    rest="${rest:win_len}"
+    if [[ "${rest:0:1}" != $'\n' ]]; then
+      die "refusing $f"
+    fi
+    rest="${rest:1}"
+    if [[ "$rest" == *$'\n'* ]]; then
+      carry_len="${rest%%$'\n'*}"
+      rest="${rest#*$'\n'}"
+    else
+      carry_len="$rest"
+      rest=""
+    fi
+    case "$carry_len" in
+      ''|*[!0-9]*) die "refusing $f" ;;
+    esac
+    if (( ${#carry_len} > 4 )); then
+      die "refusing $f"
+    fi
+    carry_len=$((10#$carry_len))
+    if (( carry_len > 4096 )); then
+      die "refusing $f"
+    fi
+    if (( ${#rest} != carry_len )); then
+      die "refusing $f"
+    fi
+    inspect_carry="$rest"
     case "$inspect_user" in
       unset|set|empty|bad) ;;
       *) die "refusing $f" ;;
@@ -634,6 +823,10 @@ load_auth_root_for_off() {
       none|literal|expand|bad) ;;
       *) die "refusing $f" ;;
     esac
+    case "$inspect_carry_state" in
+      ok|bad) ;;
+      *) die "refusing $f" ;;
+    esac
     if [[ "$rc" -eq 0 && "$inspect_status" != "none" && "$inspect_status" != "literal" ]]; then
       die "refusing $f"
     fi
@@ -646,8 +839,104 @@ load_auth_root_for_off() {
     return 0
   }
 
+  # Exit 0 when the joined script names a secret parameter. A default
+  # still counts. Single quotes and a backslash before the dollar do not.
+  replay_refuses() {
+    python3 - "$1" <<'PY'
+import sys
+script = sys.argv[1].encode("utf-8", "surrogateescape")
+secrets = (
+    b"VPN_PASSWORD",
+    b"VPN_USERNAME",
+    b"VPN_OVPN",
+    b"VPN_CONFIG_BASE64",
+)
+
+def ident_at(buf, i):
+    if i >= len(buf):
+        return b"", i
+    first = buf[i]
+    if not (65 <= first <= 90 or 97 <= first <= 122 or first == 95):
+        return b"", i
+    j = i + 1
+    while j < len(buf):
+        cur = buf[j]
+        if not (
+            48 <= cur <= 57
+            or 65 <= cur <= 90
+            or 97 <= cur <= 122
+            or cur == 95
+        ):
+            break
+        j += 1
+    return buf[i:j], j
+
+i = 0
+n = len(script)
+in_single = False
+in_double = False
+hit = False
+while i < n:
+    cur = script[i]
+    if in_single:
+        if cur == 0x27:
+            in_single = False
+        i += 1
+        continue
+    if cur == 0x5C:
+        i += 2 if i + 1 < n else 1
+        continue
+    if cur == 0x24 and i + 1 < n and script[i + 1] == 0x27 and not in_double:
+        i += 2
+        while i < n:
+            if script[i] == 0x5C and i + 1 < n:
+                i += 2
+                continue
+            if script[i] == 0x27:
+                i += 1
+                break
+            i += 1
+        continue
+    if cur == 0x27 and not in_double:
+        in_single = True
+        i += 1
+        continue
+    if cur == 0x22:
+        in_double = not in_double
+        i += 1
+        continue
+    if cur == 0x24:
+        if i + 1 < n and script[i + 1] == 0x7B:
+            j = i + 2
+            if j < n and script[j] in (0x23, 0x21):
+                name, _end = ident_at(script, j + 1)
+                if name in secrets:
+                    hit = True
+                    break
+            name, _end = ident_at(script, j)
+            if name in secrets:
+                hit = True
+                break
+        else:
+            name, _end = ident_at(script, i + 1)
+            if name in secrets:
+                hit = True
+                break
+    i += 1
+raise SystemExit(0 if hit else 1)
+PY
+  }
+
+  joined_replay() {
+    if [[ -n "$prior_carry" ]]; then
+      printf '%s\n%s' "$prior_carry" "$1"
+    else
+      printf '%s' "$1"
+    fi
+  }
+
   apply_one() {
-    local expanded=""
+    local expanded="" joined="" marked="" secret_rc=0
     case "$inspect_status" in
       none) ;;
       literal)
@@ -660,13 +949,31 @@ load_auth_root_for_off() {
         fi
         ;;
       expand)
-        expanded="$(expand_auth_rhs "$inspect_payload")" || die "refusing auth root in credentials file"
-        if auth_root_value_ok "$expanded"; then
-          root="$expanded"
-          root_bad=0
-        else
+        if [[ "$prior_bad" -eq 1 ]]; then
           root=""
           root_bad=1
+        else
+          joined="$(joined_replay "$inspect_payload")"
+          replay_refuses "$joined" && secret_rc=0 || secret_rc=$?
+          # Exit 1 means the joined script does not name a secret.
+          if [[ "$secret_rc" -ne 1 ]]; then
+            root=""
+            root_bad=1
+          else
+            marked="$(expand_auth_rhs "$joined" && printf '\n.')" || die "refusing auth root in credentials file"
+            case "$marked" in
+              *$'\n.') ;;
+              *) die "refusing auth root in credentials file" ;;
+            esac
+            expanded="${marked%$'\n.'}"
+            if auth_root_value_ok "$expanded"; then
+              root="$expanded"
+              root_bad=0
+            else
+              root=""
+              root_bad=1
+            fi
+          fi
         fi
         ;;
       bad)
@@ -674,6 +981,21 @@ load_auth_root_for_off() {
         root_bad=1
         ;;
     esac
+  }
+
+  absorb_carry() {
+    if [[ "$inspect_carry_state" == "bad" ]]; then
+      prior_bad=1
+      return 0
+    fi
+    if [[ -z "$inspect_carry" ]]; then
+      return 0
+    fi
+    if [[ -n "$prior_carry" ]]; then
+      prior_carry="${prior_carry}"$'\n'"${inspect_carry}"
+    else
+      prior_carry="$inspect_carry"
+    fi
   }
 
   # A file key that is unset keeps the process status. set or empty
@@ -689,6 +1011,7 @@ load_auth_root_for_off() {
     merged="$(merge_status "$st_b64" "$inspect_b64")" || die "refusing $1"
     st_b64="$merged"
     apply_one
+    absorb_carry
   }
 
   secrets_complete() {
