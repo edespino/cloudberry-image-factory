@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -173,6 +174,10 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("UpdateHostKeys=no", inner)
         self.assertIn("sudo -n python3", inner)
         self.assertNotIn("tr -d '[:space:]'", inner)
+        self.assertIn("os.fsencode", inner)
+        self.assertNotIn("part.decode", inner)
+        self.assertIn('open(path, "r+b")', inner)
+        self.assertNotIn('open(path, "wb")', inner)
         self.assertNotIn("/tmp", inner)
         for source in (wrapper, inner):
             self.assertNotIn("op" + "://", source)
@@ -726,6 +731,109 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertEqual(text, other + "\n" + line + "\n")
         self.assertNotIn(other + "gitlab.example", text)
         self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o600)
+
+    def test_known_hosts_write_failure_keeps_existing_records(self) -> None:
+        other, _fingerprint = self._public_line("other.example")
+        line, _fingerprint = self._public_line("gitlab.example")
+        ssh_dir = self.home / ".ssh"
+        ssh_dir.mkdir(mode=0o700)
+        known = ssh_dir / "known_hosts"
+        original = (other + "\n").encode("utf-8")
+        known.write_bytes(original)
+        supplied = self.root / "gitlab-known-host"
+        supplied.write_text(line + "\n")
+        supplied.chmod(0o600)
+        link = self.bin / "python3"
+        link.unlink()
+        _write_exec(
+            link,
+            "#!/bin/sh\n"
+            "stdin=$(cat)\n"
+            "case \"$stdin\" in\n"
+            "  *'open(path, \"r+b\")'*)\n"
+            "    if [ \"${FAIL_HOSTS_APPEND:-}\" = 1 ]; then\n"
+            "      exit 37\n"
+            "    fi\n"
+            "    ;;\n"
+            "esac\n"
+            f"printf '%s' \"$stdin\" | exec {self.python} \"$@\"\n",
+        )
+
+        result = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_KNOWN_HOST_FILE=str(supplied),
+            FAIL_HOSTS_APPEND="1",
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(known.read_bytes(), original)
+        self.assertNotIn(line, known.read_text())
+
+    def test_identity_matches_non_utf8_state_paths(self) -> None:
+        text = INNER.read_text()
+        start = text.index("sudo -n python3 -c '") + len("sudo -n python3 -c '")
+        script = text[start:text.index("\n' \"$pid\"", start)]
+        config = "/var/state/" + "\udcff" + "/client.ovpn"
+        pidfile = "/var/state/" + "\udcff" + "/openvpn.pid"
+        ascii_config = "/var/state/client.ovpn"
+        ascii_pid = "/var/state/openvpn.pid"
+
+        def cmdline(config_path: str, pid_path: str, gap: bytes = b"") -> bytes:
+            fields = [
+                b"/usr/sbin/openvpn",
+                b"--config",
+                gap,
+                os.fsencode(config_path),
+                b"--daemon",
+                b"vpnctl",
+                b"--writepid",
+                os.fsencode(pid_path),
+            ]
+            if gap == b"":
+                fields = [field for field in fields if field != b""]
+            return b"\0".join(fields) + b"\0"
+
+        def run(raw: bytes, config_path: str, pid_path: str, comm: bytes = b"openvpn\n") -> int:
+            import io
+
+            def fake_open(path: str, mode: str = "r", *args: object, **kwargs: object) -> io.BytesIO:
+                if path.endswith("/comm"):
+                    return io.BytesIO(comm)
+                if path.endswith("/cmdline"):
+                    return io.BytesIO(raw)
+                raise OSError(path)
+
+            with unittest.mock.patch("os.readlink", return_value="/usr/sbin/openvpn"), unittest.mock.patch(
+                "builtins.open", fake_open
+            ), unittest.mock.patch.object(sys_argv_module(), "argv", ["-c", "4242", config_path, pid_path]):
+                try:
+                    exec(compile(script, "pid_is_our_openvpn", "exec"), {"__name__": "checker"})
+                except SystemExit as exc:
+                    return int(exc.code or 0)
+            return 0
+
+        def sys_argv_module():
+            import sys
+            return sys
+
+        self.assertEqual(run(cmdline(ascii_config, ascii_pid), ascii_config, ascii_pid), 0)
+        self.assertEqual(run(cmdline(config, pidfile), config, pidfile), 0)
+        self.assertNotEqual(run(cmdline(config, pidfile, gap=b""), ascii_config, ascii_pid), 0)
+        self.assertNotEqual(
+            run(cmdline(config, pidfile), config, pidfile, comm=b"open vpn\n"),
+            0,
+        )
+        gapped = b"\0".join([
+            b"/usr/sbin/openvpn",
+            b"--config",
+            b"",
+            os.fsencode(config),
+            b"--daemon",
+            b"vpnctl",
+            b"--writepid",
+            os.fsencode(pidfile),
+        ]) + b"\0"
+        self.assertNotEqual(run(gapped, config, pidfile), 0)
 
     def test_wrapper_on_installs_trust_without_vpn_secrets(self) -> None:
         line, fingerprint = self._public_line()
