@@ -212,16 +212,10 @@ if not (
 }
 
 # The selected root is the exported value, including a trailing LF.
-# Command substitution would remove those LFs and a prefix record
-# would match.
+# Command substitution would remove those LFs. Placement and cleanup
+# both use this so a start and a stop see the same bytes.
 set_auth_parent() {
   printf -v "$1" '%s' "${VPNCTL_AUTH_ROOT:-/run/vpnctl}"
-}
-
-auth_parent() {
-  local parent
-  set_auth_parent parent
-  printf '%s' "$parent"
 }
 
 # Absolute, no trailing slash, no empty, "." or ".." component. "foo..bar"
@@ -1366,7 +1360,7 @@ PY
       return 1
     fi
   fi
-  parent="$(auth_parent)"
+  set_auth_parent parent
   auth_root_ok "$parent" \
     || { echo "ERROR: auth root must be an absolute directory" >&2; return 1; }
   # An existing root is checked here. A missing root is created on the
@@ -1471,7 +1465,13 @@ vpn_on() {
     return 1
   fi
 
-  attach_auth_user_pass
+  # The relocated path is the selected root, including a trailing LF.
+  # A quoter rejection must not leave that credential in place.
+  if ! attach_auth_user_pass; then
+    echo "ERROR: auth path cannot be passed to openvpn" >&2
+    remove_vpn_secrets
+    return 1
+  fi
 
   # Drop privileges after open if supported; keep log for diagnose.
   # An immediate failure never reaches the wait loop, so clean up here.
