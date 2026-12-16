@@ -207,6 +207,12 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("os.lstat", inner)
         self.assertIn("os.O_NOFOLLOW", inner)
         self.assertIn("pidfd_open", inner)
+        self.assertEqual(inner.count("os.pidfd_open"), 1)
+        self.assertEqual(inner.count('signal_our_openvpn "$pid"'), 1)
+        self.assertLess(inner.index("os.pidfd_open"), inner.index("signal.SIGTERM"))
+        self.assertLess(inner.index("signal.SIGTERM"), inner.index("signal.SIGKILL"))
+        self.assertLess(inner.index("signal.SIGKILL"), inner.index("os.close(pidfd)"))
+        self.assertIn("walk-auth-root", inner)
         self.assertIn("pidfd_send_signal", inner)
         self.assertNotIn("sudo kill", inner)
         self.assertNotIn("sudo -n rm -f", inner)
@@ -970,7 +976,7 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "        fi\n"
             "        exit 0\n"
             "        ;;\n"
-            "      *O_NOFOLLOW*)\n"
+            "      *os.unlink*)\n"
             "        if [ \"${AUTH_DELETE_FAIL:-}\" = 1 ]; then\n"
             "          exit 1\n"
             "        fi\n"
@@ -999,6 +1005,26 @@ class VpnctlRuntimeTests(unittest.TestCase):
             "          rmdir -- \"$dir\" 2>/dev/null || true\n"
             "        fi\n"
             "        exit 0\n"
+            "        ;;\n"
+            "      *walk-auth-root*)\n"
+            "        parent=$4\n"
+            "        rest=${parent#/}\n"
+            "        acc=\"\"\n"
+            "        while [ -n \"$rest\" ]; do\n"
+            "          part=${rest%%/*}\n"
+            "          acc=\"$acc/$part\"\n"
+            "          if [ -L \"$acc\" ]; then\n"
+            "            exit 1\n"
+            "          fi\n"
+            "          if [ \"$rest\" = \"$part\" ]; then\n"
+            "            break\n"
+            "          fi\n"
+            "          rest=${rest#*/}\n"
+            "        done\n"
+            "        if [ -d \"$parent\" ]; then\n"
+            "          exit 0\n"
+            "        fi\n"
+            "        exit 2\n"
             "        ;;\n"
             "    esac\n"
             "    exit 1\n"
@@ -1423,7 +1449,107 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual(secret.read_text(), "user\nsecret\n")
             self.assertEqual((state / "auth.location").read_text(), token)
             self.assertNotIn("rm -f", self.sudo_log.read_text())
-            self.assertIn("O_NOFOLLOW", self.sudo_log.read_text())
+            self.assertIn("os.unlink", self.sudo_log.read_text())
+
+        with self.subTest(label="place-ancestor"):
+            real = self.root / "place-real"
+            real.mkdir()
+            link = self.root / "place-link"
+            link.symlink_to(real, target_is_directory=True)
+            result = connect(
+                "place-link",
+                "user nobody\n" + remote,
+                MAKE_ROOT="0",
+                VPNCTL_AUTH_ROOT=str(link / "authroot"),
+                AUTH_ROOT=str(real),
+            )
+            state = self.root / "drop-place-link"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("symlink", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertEqual(list(real.rglob("auth.txt")), [])
+
+        with self.subTest(label="stale-root"):
+            state = self.root / "drop-stale"
+            state.mkdir()
+            state.chmod(0o700)
+            missing = self.root / "stale-missing"
+            old = "e" * 32
+            (state / "auth.location").write_text(old)
+            (state / "auth.location").chmod(0o600)
+            if up.exists():
+                up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            result = self.run_inner(
+                "on",
+                VPNCTL_STATE_DIR=str(state),
+                IP_UP_FILE=str(up),
+                VPN_USERNAME="user",
+                VPN_PASSWORD="secret",
+                VPN_OVPN="user nobody\n" + remote,
+                VPNCTL_AUTH_ROOT=str(missing),
+                AUTH_ROOT=str(missing),
+                AUTH_STAT_UID=drop_uid,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(missing.is_dir(), result.stderr)
+            new = (state / "auth.location").read_text()
+            self.assertRegex(new, r"^[0-9a-f]{32}$")
+            self.assertNotEqual(new, old)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertTrue((missing / new / "auth.txt").is_file())
+
+        with self.subTest(label="delete-script"):
+            text = INNER.read_text()
+            marker = "sudo -n python3 -c '\nimport os, sys\nparent, token = sys.argv[1], sys.argv[2]\n"
+            start = text.index(marker) + len("sudo -n python3 -c '")
+            delete_code = compile(text[start:text.index("\n'", start)], "delete", "exec")
+            walk_marker = "sudo -n python3 -c '\n# walk-auth-root\n"
+            walk_start = text.index(walk_marker) + len("sudo -n python3 -c '")
+            walk_code = compile(text[walk_start:text.index("\n'", walk_start)], "walk", "exec")
+
+            def invoke(code, args):
+                old = sys.argv
+                sys.argv = ["script", *args]
+                try:
+                    try:
+                        exec(code, {})
+                    except SystemExit as exc:
+                        return 0 if exc.code in (None, 0) else exc.code
+                    return 0
+                finally:
+                    sys.argv = old
+
+            missing_root = self.root / "script-missing"
+            self.assertEqual(invoke(delete_code, [str(missing_root), "ab" * 16]), 0)
+            present = self.root / "script-present"
+            present.mkdir()
+            present.chmod(0o711)
+            token = "ab" * 16
+            planted = present / token
+            planted.mkdir()
+            planted.chmod(0o700)
+            secret = planted / "auth.txt"
+            secret.write_text("user\nsecret\n")
+            self.assertEqual(invoke(delete_code, [str(present), token]), 0)
+            self.assertFalse(secret.exists())
+            self.assertFalse(planted.exists())
+            linked_real = self.root / "script-real"
+            linked_real.mkdir()
+            linked = self.root / "script-link"
+            linked.symlink_to(linked_real, target_is_directory=True)
+            kept = linked_real / "authroot" / token
+            kept.parent.mkdir()
+            kept.mkdir()
+            kept_file = kept / "auth.txt"
+            kept_file.write_text("user\nsecret\n")
+            self.assertEqual(invoke(delete_code, [str(linked / "authroot"), token]), 1)
+            self.assertEqual(kept_file.read_text(), "user\nsecret\n")
+            self.assertEqual(invoke(walk_code, [str(linked / "authroot")]), 1)
+            self.assertEqual(invoke(walk_code, [str(present)]), 0)
+            self.assertEqual(invoke(walk_code, [str(self.root / "script-absent")]), 2)
 
         with self.subTest(label="delete-fails"):
             state = self.root / "drop-delfail"
