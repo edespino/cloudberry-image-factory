@@ -304,11 +304,15 @@ def quote_openvpn_arg(raw):
     return bytes(out)
 
 def openvpn_params(line):
+    # OpenVPN space() is C isspace: space, tab, newline, vertical tab,
+    # form feed, and carriage return. A form feed between the directive
+    # and the path is a separator, not part of the name.
+    space = b" \t\n\v\f\r"
     params = []
     i = 0
     n = len(line)
     while i < n:
-        while i < n and line[i] in b" \t":
+        while i < n and line[i] in space:
             i += 1
         if i >= n or line[i] in b"#;":
             break
@@ -325,7 +329,7 @@ def openvpn_params(line):
                 i += 1
             params.append(bytes(buf))
             continue
-        while i < n and line[i] not in b" \t":
+        while i < n and line[i] not in space:
             if line[i] == ord("\\") and i + 1 < n:
                 i += 1
             buf.append(line[i])
@@ -346,8 +350,11 @@ def is_auth_user_pass(token):
     return token in (b"auth-user-pass", b"--auth-user-pass")
 
 quoted = quote_openvpn_arg(os.fsencode(auth))
-for line in lines:
-    params = openvpn_params(line)
+# OpenVPN ignores a UTF-8 BOM only on the first line of the file.
+bom = b"\xef\xbb\xbf"
+for index, line in enumerate(lines):
+    parsed = line[3:] if index == 0 and line.startswith(bom) else line
+    params = openvpn_params(parsed)
     if params and is_auth_user_pass(params[0]) and len(params) == 1:
         out.append(b"auth-user-pass " + quoted)
         seen = True
