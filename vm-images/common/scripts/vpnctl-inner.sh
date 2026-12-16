@@ -282,30 +282,39 @@ PY
 }
 
 attach_auth_user_pass() {
+  # Write the auth path as filesystem bytes. A strict UTF-8 encode
+  # rejects a non-UTF-8 state directory, and then OpenVPN never starts.
   python3 - "$VPN_CONFIG_FILE" "$VPN_AUTH_FILE" <<'PY'
+import os
 import sys
 path, auth = sys.argv[1], sys.argv[2]
-data = open(path, "rb").read()
+with open(path, "rb") as handle:
+    data = handle.read()
 if data and not data.endswith(b"\n"):
     data += b"\n"
-text = data.decode("utf-8", "replace")
-lines = text.splitlines()
+lines = data.split(b"\n")[:-1]
 out = []
 seen = False
+auth_b = os.fsencode(auth)
 for line in lines:
     parts = line.split()
-    if parts[:1] == ["auth-user-pass"] and len(parts) == 1:
-        out.append("auth-user-pass " + auth)
+    if parts[:1] == [b"auth-user-pass"] and len(parts) == 1:
+        out.append(b"auth-user-pass " + auth_b)
         seen = True
     else:
         out.append(line)
-        if parts[:1] == ["auth-user-pass"]:
+        if parts[:1] == [b"auth-user-pass"]:
             seen = True
 if not seen:
-    out.append("auth-user-pass " + auth)
-payload = "\n".join(out) + "\n"
-with open(path, "w", encoding="utf-8", newline="\n") as handle:
-    handle.write(payload)
+    out.append(b"auth-user-pass " + auth_b)
+payload = b"\n".join(out) + b"\n"
+fd = os.open(path, os.O_WRONLY)
+try:
+    if os.write(fd, payload) != len(payload):
+        raise SystemExit(1)
+    os.ftruncate(fd, len(payload))
+finally:
+    os.close(fd)
 PY
 }
 
@@ -511,15 +520,18 @@ install_gitlab_host_trust() {
     mkdir -m 700 "${HOME}/.ssh" || die "cannot create ~/.ssh"
   fi
   [[ -d "${HOME}/.ssh" && ! -L "${HOME}/.ssh" ]] || die "refusing ~/.ssh"
-  if [[ ! -e "$kh" ]]; then
-    (umask 077 && : >"$kh") || die "cannot create known_hosts"
+  if [[ -e "$kh" ]]; then
+    [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
+    chmod 600 "$kh" || die "cannot set known_hosts mode 600"
+  elif [[ -L "$kh" ]]; then
+    die "refusing known_hosts"
   fi
-  [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
-  chmod 600 "$kh" || die "cannot set known_hosts mode 600"
-  # Append the separator and the new record. Do not rewrite the file:
-  # a failed write would erase existing lines. Called from if !, so
-  # set -e is off and a failed write has to return on its own.
+  # O_CREAT|O_APPEND creates without truncating and writes at the
+  # current end. A saved offset overwrites a concurrent append, and a
+  # truncating create erases a file that appears after the check.
+  # Called from if !, so set -e is off and a failed write returns.
   if ! python3 - "$kh" "$supplied" <<'PY'
+import os
 import sys
 path, supplied = sys.argv[1], sys.argv[2]
 line = supplied.encode("utf-8")
@@ -527,18 +539,21 @@ if line.endswith(b"\n"):
     line = line[:-1]
 if b"\n" in line or not line:
     raise SystemExit(1)
-with open(path, "r+b") as handle:
-    handle.seek(0, 2)
-    size = handle.tell()
-    if size:
-        handle.seek(size - 1)
-        if handle.read(1) != b"\n":
-            if handle.write(b"\n") != 1:
-                raise SystemExit(1)
-    payload = line + b"\n"
-    if handle.write(payload) != len(payload):
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+try:
+    needs_nl = False
+    if os.path.getsize(path):
+        rd = os.open(path, os.O_RDONLY)
+        try:
+            os.lseek(rd, -1, os.SEEK_END)
+            needs_nl = os.read(rd, 1) != b"\n"
+        finally:
+            os.close(rd)
+    payload = (b"\n" if needs_nl else b"") + line + b"\n"
+    if os.write(fd, payload) != len(payload):
         raise SystemExit(1)
-    handle.flush()
+finally:
+    os.close(fd)
 PY
   then
     return 1
