@@ -225,14 +225,22 @@ main() {
     doctor) cmd_doctor ;;
     status|off) "$INNER" "$cmd" ;;
     on|verify)
-      if [[ "$inside" -eq 0 ]]; then
+      local tunnel_up=0
+      if [[ "$cmd" == "on" ]] && "$INNER" status >/dev/null 2>&1; then
+        tunnel_up=1
+      fi
+      # An up tunnel only needs GitLab trust. Do not demand VPN secrets
+      # or enter op run before the inner command can install that trust.
+      if [[ "$inside" -eq 0 && "$tunnel_up" -eq 0 ]]; then
         try_load_local_secrets || true
         if ! have_secrets; then
           run_via_op "$cmd" || true
         fi
       fi
       if [[ "$cmd" == "on" ]]; then
-        have_secrets || die "missing VPN secrets. Export VPN_OVPN or VPN_CONFIG_BASE64 with VPN_USERNAME and VPN_PASSWORD, or provide ${HOST_CREDS} mode 600 or 400, or ${OP_ENV_FILE} with ${OP_ACCOUNT_FILE} and a bootstrap token."
+        if [[ "$tunnel_up" -eq 0 ]]; then
+          have_secrets || die "missing VPN secrets. Export VPN_OVPN or VPN_CONFIG_BASE64 with VPN_USERNAME and VPN_PASSWORD, or provide ${HOST_CREDS} mode 600 or 400, or ${OP_ENV_FILE} with ${OP_ACCOUNT_FILE} and a bootstrap token."
+        fi
         "$INNER" on
         "$INNER" verify
       else

@@ -163,19 +163,34 @@ process_exists() {
 }
 
 pid_is_our_openvpn() {
-  local pid="$1" exe comm
+  local pid="$1"
   [[ "$pid" =~ ^[0-9]+$ ]] || return 1
-  [[ -r "/proc/${pid}/cmdline" && -e "/proc/${pid}/exe" && -r "/proc/${pid}/comm" ]] || return 1
-  exe="$(readlink "/proc/${pid}/exe" 2>/dev/null || true)"
-  exe="${exe% (deleted)}"
-  [[ "$(basename "$exe")" == "openvpn" ]] || return 1
-  comm="$(tr -d '[:space:]' < "/proc/${pid}/comm" 2>/dev/null || true)"
-  [[ "$comm" == "openvpn" ]] || return 1
-  python3 - "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE" <<'PY'
+  # openvpn is started with sudo, so the daemon is root. readlink of
+  # /proc/pid/exe requires PTRACE_MODE_READ_FSCREDS, which the caller
+  # does not have. Inspect as root. The fields stay exact: only a
+  # record terminator is removed, and empty argv fields stay in place.
+  sudo -n python3 -c '
 import os, sys
 pid, config, pidfile = sys.argv[1:]
-raw = open("/proc/%s/cmdline" % pid, "rb").read()
-args = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
+base = "/proc/" + pid
+try:
+    exe = os.readlink(base + "/exe")
+    comm = open(base + "/comm", "rb").read()
+    raw = open(base + "/cmdline", "rb").read()
+except OSError:
+    raise SystemExit(1)
+deleted = " (deleted)"
+if exe.endswith(deleted):
+    exe = exe[: -len(deleted)]
+if os.path.basename(exe) != "openvpn":
+    raise SystemExit(1)
+if comm.endswith(b"\n"):
+    comm = comm[:-1]
+if comm != b"openvpn":
+    raise SystemExit(1)
+if raw.endswith(b"\0"):
+    raw = raw[:-1]
+args = [part.decode("utf-8", "replace") for part in raw.split(b"\0")]
 if not args or os.path.basename(args[0]) != "openvpn":
     raise SystemExit(1)
 
@@ -191,7 +206,7 @@ if not (
     and paired("--writepid", pidfile)
 ):
     raise SystemExit(1)
-PY
+' "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
 }
 
 vpn_off() {
@@ -499,7 +514,22 @@ install_gitlab_host_trust() {
   fi
   [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
   chmod 600 "$kh" || die "cannot set known_hosts mode 600"
-  printf '%s\n' "$supplied" >>"$kh"
+  # A missing final newline would glue the new key onto the last record.
+  python3 - "$kh" "$supplied" <<'PY'
+import sys
+path, supplied = sys.argv[1], sys.argv[2]
+data = open(path, "rb").read()
+if data and not data.endswith(b"\n"):
+    data += b"\n"
+line = supplied.encode("utf-8")
+if line.endswith(b"\n"):
+    line = line[:-1]
+if b"\n" in line or not line:
+    raise SystemExit(1)
+data += line + b"\n"
+with open(path, "wb") as handle:
+    handle.write(data)
+PY
   chmod 600 "$kh" || die "cannot set known_hosts mode 600"
 }
 
