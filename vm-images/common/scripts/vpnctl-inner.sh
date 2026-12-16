@@ -287,24 +287,48 @@ finally:
 ' "$parent" "$token"
 }
 
+# 0 when rootf is exactly parent, with no NUL.
+# 1 when a NUL is present or the read fails. Bash read stops at NUL,
+# so the bytes before it are not the record.
+# 2 when the file is a different path.
+cmp_auth_root_record() {
+  local rootf="$1" parent="$2" recorded rc
+  recorded=""
+  rc=0
+  IFS= read -r -d '' recorded < "$rootf" || rc=$?
+  if [[ "$rc" -ne 1 ]]; then
+    return 1
+  fi
+  if [[ "$recorded" != "$parent" ]]; then
+    return 2
+  fi
+  return 0
+}
+
 # auth.root is the parent that created the token, with no trailing
 # newline. Cleanup may drop a stale pointer only after this path is
 # the selected root. A symlink is refused.
 record_auth_root() {
-  local parent="$1" rootf recorded
+  local parent="$1" rootf rc
   rootf="${STATE_DIR}/auth.root"
   if [[ -L "$rootf" || ( -e "$rootf" && ! -f "$rootf" ) ]]; then
     echo "ERROR: refusing auth root record" >&2
     return 1
   fi
   if [[ -f "$rootf" ]]; then
-    recorded=""
-    IFS= read -r -d '' recorded < "$rootf" || true
-    if [[ "$recorded" != "$parent" ]]; then
-      echo "ERROR: refusing auth root" >&2
-      return 1
-    fi
-    return 0
+    rc=0
+    cmp_auth_root_record "$rootf" "$parent" || rc=$?
+    case "$rc" in
+      0) return 0 ;;
+      1)
+        echo "ERROR: refusing auth root record" >&2
+        return 1
+        ;;
+      *)
+        echo "ERROR: refusing auth root" >&2
+        return 1
+        ;;
+    esac
   fi
   if ! printf '%s' "$parent" > "$rootf"; then
     return 1
@@ -357,7 +381,7 @@ abandon_auth_dir() {
 # A symlink, a non-file, or a different path returns 1. This reads
 # only. Callers must run it before sudo and before any delete.
 auth_root_record_ok() {
-  local parent rootf recorded
+  local parent rootf rc
   parent="$(auth_parent)"
   rootf="${STATE_DIR}/auth.root"
   [[ -e "$rootf" || -L "$rootf" ]] || return 0
@@ -365,17 +389,23 @@ auth_root_record_ok() {
     echo "ERROR: refusing auth root record" >&2
     return 1
   fi
-  recorded=""
-  IFS= read -r -d '' recorded < "$rootf" || true
-  if [[ "$recorded" != "$parent" ]]; then
-    echo "ERROR: refusing auth root" >&2
-    return 1
-  fi
-  return 0
+  rc=0
+  cmp_auth_root_record "$rootf" "$parent" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    1)
+      echo "ERROR: refusing auth root record" >&2
+      return 1
+      ;;
+    *)
+      echo "ERROR: refusing auth root" >&2
+      return 1
+      ;;
+  esac
 }
 
 remove_vpn_secrets() {
-  local loc token raw bytes parent rootf recorded
+  local loc token raw bytes parent rootf rc
   if ! auth_root_record_ok; then
     return 1
   fi
@@ -408,15 +438,22 @@ remove_vpn_secrets() {
       echo "ERROR: refusing auth root record" >&2
       return 1
     fi
-    recorded=""
-    IFS= read -r -d '' recorded < "$rootf" || true
+    rc=0
+    cmp_auth_root_record "$rootf" "$parent" || rc=$?
     # A different root is not the original. Do not delete and do not
     # drop the pointer. Missing-token success applies only here, after
-    # the recorded path matches the selected parent.
-    if [[ "$recorded" != "$parent" ]]; then
-      echo "ERROR: refusing auth root" >&2
-      return 1
-    fi
+    # the recorded path matches the selected parent. A NUL is not a match.
+    case "$rc" in
+      0) ;;
+      1)
+        echo "ERROR: refusing auth root record" >&2
+        return 1
+        ;;
+      *)
+        echo "ERROR: refusing auth root" >&2
+        return 1
+        ;;
+    esac
     if ! delete_relocated_auth "$parent" "$token"; then
       echo "ERROR: auth file was not removed" >&2
       return 1
