@@ -1,21 +1,113 @@
 #!/usr/bin/env bash
 # Low-level OpenVPN helper. Expects VPN_* already in env when connecting.
 # Prefer the outer vpnctl wrapper.
-# GITLAB_HOST is optional. When it is empty, the GitLab probe is skipped.
+# GITLAB_HOST is optional. When it is empty, host trust and the GitLab
+# probe are skipped. Existing known_hosts lines are never removed.
+# A new line is added only from a host-supplied known_hosts file, or from
+# a scan whose fingerprint matches GITLAB_HOST_FINGERPRINT.
 set -euo pipefail
 
-STATE_ROOT="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-if [[ ! -d "$STATE_ROOT" ]] || [[ ! -w "$STATE_ROOT" ]]; then
-  STATE_ROOT="${TMPDIR:-/tmp}"
-fi
-STATE_DIR="${VPNCTL_STATE_DIR:-$STATE_ROOT/vpnctl}"
-mkdir -p "$STATE_DIR"
-chmod 700 "$STATE_DIR" 2>/dev/null || true
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-VPN_PID_FILE="${STATE_DIR}/openvpn.pid"
-VPN_LOG_FILE="${STATE_DIR}/openvpn.log"
-VPN_CONFIG_FILE="${STATE_DIR}/client.ovpn"
-VPN_AUTH_FILE="${STATE_DIR}/auth.txt"
+file_owner() {
+  local out
+  if out="$(stat -c '%u' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if out="$(stat -f '%u' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
+}
+
+file_mode() {
+  local out
+  if out="$(stat -c '%a' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if out="$(stat -f '%OLp' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
+}
+
+mode_is_private() {
+  local mode="$1" grp oth
+  [[ "$mode" =~ ^[0-9]+$ ]] || return 1
+  mode=$((10#$mode))
+  oth=$((mode % 10))
+  grp=$(((mode / 10) % 10))
+  [[ "$oth" -eq 0 && "$grp" -eq 0 ]]
+}
+
+runtime_root_private() {
+  local root="$1" owner mode
+  [[ -n "$root" && "$root" == /* && ! -L "$root" && -d "$root" ]] || return 1
+  owner="$(file_owner "$root")" || return 1
+  mode="$(file_mode "$root")" || return 1
+  [[ "$owner" == "$(id -u)" ]] || return 1
+  mode_is_private "$mode" || return 1
+  [[ -w "$root" && -x "$root" ]] || return 1
+}
+
+ensure_private_dir() {
+  local dir="$1" owner mode parent
+  [[ "$dir" == /* ]] || die "state dir must be absolute"
+  if [[ -L "$dir" ]]; then
+    die "refusing state dir symlink"
+  fi
+  if [[ -e "$dir" && ! -d "$dir" ]]; then
+    die "state path is not a directory"
+  fi
+  parent="$(dirname "$dir")"
+  if [[ -L "$parent" ]]; then
+    die "refusing state dir parent symlink"
+  fi
+  if [[ ! -d "$parent" ]]; then
+    mkdir -p -m 700 "$parent" || die "cannot create state dir parent"
+  fi
+  if [[ ! -d "$dir" ]]; then
+    mkdir -m 700 "$dir" || die "cannot create state dir"
+  fi
+  if [[ -L "$dir" || ! -d "$dir" ]]; then
+    die "refusing state dir symlink"
+  fi
+  owner="$(file_owner "$dir")" || die "cannot stat state dir"
+  [[ "$owner" == "$(id -u)" ]] || die "refusing state dir (owner uid mismatch)"
+  chmod 700 "$dir" || die "cannot set state dir mode 700"
+  mode="$(file_mode "$dir")" || die "cannot stat state dir"
+  [[ "$mode" == "700" ]] || die "state dir mode is ${mode}; require 700"
+}
+
+init_state() {
+  local root dir
+  umask 077
+  if [[ -z "${STATE_DIR:-}" ]]; then
+    if [[ -n "${VPNCTL_STATE_DIR:-}" ]]; then
+      dir="${VPNCTL_STATE_DIR}"
+    else
+      root="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+      if runtime_root_private "$root"; then
+        dir="${root}/vpnctl"
+      else
+        [[ -n "${HOME:-}" ]] || die "no private runtime dir and HOME is unset"
+        dir="${HOME}/.local/state/vpnctl"
+      fi
+    fi
+    STATE_DIR="$dir"
+  fi
+  ensure_private_dir "$STATE_DIR"
+  VPN_PID_FILE="${STATE_DIR}/openvpn.pid"
+  VPN_LOG_FILE="${STATE_DIR}/openvpn.log"
+  VPN_CONFIG_FILE="${STATE_DIR}/client.ovpn"
+  VPN_AUTH_FILE="${STATE_DIR}/auth.txt"
+  SSH_PROBE_FILE="${STATE_DIR}/sshprobe.out"
+}
+
 GITLAB_HOST="${GITLAB_HOST:-}"
 
 resolve_ip_bin() {
@@ -49,6 +141,7 @@ tunnel_inet() {
 }
 
 vpn_status() {
+  init_state
   local addr
   addr="$(tunnel_inet || true)"
   if [[ -n "${addr:-}" ]]; then
@@ -59,25 +152,70 @@ vpn_status() {
   return 1
 }
 
+process_exists() {
+  local pid="$1"
+  if [[ -d "/proc/${pid}" ]]; then
+    return 0
+  fi
+  ps -p "$pid" >/dev/null 2>&1
+}
+
+pid_is_our_openvpn() {
+  local pid="$1" cmd=""
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  if [[ -r "/proc/${pid}/cmdline" ]]; then
+    cmd="$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)"
+  fi
+  if [[ -z "$cmd" ]]; then
+    cmd="$(ps -ww -p "$pid" -o args= 2>/dev/null || true)"
+  fi
+  [[ -n "$cmd" ]] || return 1
+  case "$cmd" in
+    *openvpn*) ;;
+    *) return 1 ;;
+  esac
+  case "$cmd" in
+    *"--daemon vpnctl"*) ;;
+    *) return 1 ;;
+  esac
+  case "$cmd" in
+    *"--config ${VPN_CONFIG_FILE}"*) ;;
+    *) return 1 ;;
+  esac
+  case "$cmd" in
+    *"--writepid ${VPN_PID_FILE}"*) ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
 vpn_off() {
+  init_state
   if [[ -f "$VPN_PID_FILE" ]]; then
     local pid
-    pid="$(cat "$VPN_PID_FILE" 2>/dev/null || true)"
+    pid="$(tr -cd '0-9' < "$VPN_PID_FILE" 2>/dev/null || true)"
     if [[ -n "${pid:-}" ]]; then
-      sudo kill "$pid" 2>/dev/null || true
-      # wait briefly then force
-      for _ in $(seq 1 10); do
-        if ! sudo kill -0 "$pid" 2>/dev/null; then
-          break
+      if pid_is_our_openvpn "$pid"; then
+        sudo kill -TERM "$pid" 2>/dev/null || true
+        local _
+        for _ in $(seq 1 10); do
+          pid_is_our_openvpn "$pid" || break
+          sleep 0.5
+        done
+        if pid_is_our_openvpn "$pid"; then
+          sudo kill -KILL "$pid" 2>/dev/null || true
         fi
-        sleep 0.5
-      done
-      sudo kill -9 "$pid" 2>/dev/null || true
+      elif process_exists "$pid"; then
+        echo "ERROR: pid ${pid} is not the vpnctl OpenVPN process; not signaling" >&2
+        rm -f "$VPN_PID_FILE"
+        return 1
+      fi
     fi
     rm -f "$VPN_PID_FILE"
   fi
   # Do not killall openvpn: other sessions may exist.
   rm -f "$VPN_AUTH_FILE" "$VPN_CONFIG_FILE"
+  local _
   for _ in $(seq 1 15); do
     if ! vpn_status >/dev/null 2>&1; then
       echo "VPN disconnected"
@@ -113,7 +251,213 @@ materialize_ovpn_config() {
   chmod 600 "$VPN_CONFIG_FILE"
 }
 
+require_gitlab_host() {
+  [[ "${GITLAB_HOST}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] \
+    || die "GITLAB_HOST must be a single hostname"
+}
+
+known_hosts_has_host() {
+  local file="$1" host="$2"
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  python3 - "$file" "$host" <<'PY'
+import sys
+path, host = sys.argv[1], sys.argv[2]
+wanted = {host, "[%s]:22" % host}
+markers = {"@cert-authority", "@revoked"}
+with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if not parts:
+            continue
+        idx = 1 if parts[0] in markers else 0
+        if idx >= len(parts):
+            continue
+        names = parts[idx]
+        if names.startswith("|"):
+            continue
+        for name in names.split(","):
+            if name in wanted:
+                raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+gitlab_known_host_file() {
+  if [[ -n "${GITLAB_KNOWN_HOST_FILE:-}" ]]; then
+    printf '%s' "$GITLAB_KNOWN_HOST_FILE"
+    return 0
+  fi
+  printf '%s' "${VPNCTL_CONFIG_DIR:-${HOME}/.config/vpnctl}/gitlab-known-host"
+}
+
+read_supplied_known_host() {
+  local file="$1" host="$2" mode owner line
+  [[ -f "$file" && ! -L "$file" ]] || return 1
+  mode="$(file_mode "$file")" || die "cannot stat host key file"
+  owner="$(file_owner "$file")" || die "cannot stat host key file"
+  [[ "$owner" == "$(id -u)" ]] || die "refusing host key file (owner uid mismatch)"
+  [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing host key file (mode ${mode}; require 600 or 400)"
+  line="$(python3 - "$file" "$host" <<'PY'
+import base64, sys
+path, host = sys.argv[1], sys.argv[2]
+allowed = {
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+}
+wanted = {host, "[%s]:22" % host}
+kept = []
+with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        text = raw.strip()
+        if not text or text.startswith("#"):
+            continue
+        kept.append(text)
+if len(kept) != 1:
+    raise SystemExit(2)
+parts = kept[0].split()
+if len(parts) < 3:
+    raise SystemExit(2)
+name, keytype, blob = parts[0], parts[1], parts[2]
+if name not in wanted or any(ch in name for ch in ",*?"):
+    raise SystemExit(2)
+if keytype not in allowed:
+    raise SystemExit(2)
+try:
+    raw = base64.b64decode(blob, validate=True)
+except Exception:
+    raise SystemExit(2)
+if not raw:
+    raise SystemExit(2)
+print("%s %s %s" % (name, keytype, blob))
+PY
+)" || return 1
+  printf '%s' "$line"
+}
+
+scan_matching_host_key() {
+  local out="${STATE_DIR}/keyscan.out" matched
+  rm -f "$out"
+  if ! ssh-keyscan -T 5 -t ed25519,ecdsa,rsa -- "$GITLAB_HOST" >"$out" 2>/dev/null; then
+    rm -f "$out"
+    echo "ERROR: host key scan failed; known_hosts unchanged" >&2
+    return 1
+  fi
+  chmod 600 "$out" || {
+    rm -f "$out"
+    die "cannot protect keyscan output"
+  }
+  matched="$(python3 - "$out" "$GITLAB_HOST" "$GITLAB_HOST_FINGERPRINT" <<'PY'
+import base64, hashlib, sys
+path, host, fingerprint = sys.argv[1], sys.argv[2], sys.argv[3]
+allowed = {
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+}
+
+def norm(value):
+    compact = "".join(value.split())
+    if compact.lower().startswith("sha256:"):
+        body = compact.split(":", 1)[1]
+    else:
+        body = compact
+    return "SHA256:" + body.rstrip("=")
+
+def fingerprint_of(blob):
+    raw = base64.b64decode(blob, validate=True)
+    digest = hashlib.sha256(raw).digest()
+    return "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+
+want = norm(fingerprint)
+found = []
+with open(path, "r", encoding="utf-8", errors="replace") as fh:
+    for raw in fh:
+        text = raw.strip()
+        if not text or text.startswith("#"):
+            continue
+        parts = text.split()
+        if len(parts) < 3:
+            continue
+        names, keytype, blob = parts[0], parts[1], parts[2]
+        if keytype not in allowed:
+            continue
+        hostnames = names.split(",")
+        if host not in hostnames and ("[%s]:22" % host) not in hostnames:
+            continue
+        try:
+            got = fingerprint_of(blob)
+        except Exception:
+            continue
+        if got == want:
+            found.append("%s %s %s" % (host, keytype, blob))
+uniq = list(dict.fromkeys(found))
+if len(uniq) != 1:
+    raise SystemExit(1)
+print(uniq[0])
+PY
+)" || {
+    rm -f "$out"
+    echo "ERROR: scanned key does not match the supplied fingerprint; known_hosts unchanged" >&2
+    return 1
+  }
+  rm -f "$out"
+  [[ -n "$matched" ]] || return 1
+  printf '%s' "$matched"
+}
+
+install_gitlab_host_trust() {
+  local kh supplied file
+  [[ -n "${GITLAB_HOST}" ]] || return 0
+  require_gitlab_host
+  [[ -n "${HOME:-}" ]] || die "HOME is unset"
+  init_state
+  kh="${HOME}/.ssh/known_hosts"
+  if [[ -L "${HOME}/.ssh" || -L "$kh" ]]; then
+    die "refusing SSH trust symlink"
+  fi
+  if known_hosts_has_host "$kh" "$GITLAB_HOST"; then
+    return 0
+  fi
+  supplied=""
+  file="$(gitlab_known_host_file)"
+  if [[ -f "$file" ]]; then
+    supplied="$(read_supplied_known_host "$file" "$GITLAB_HOST")" || return 1
+  elif [[ -n "${GITLAB_HOST_FINGERPRINT:-}" ]]; then
+    supplied="$(scan_matching_host_key)" || return 1
+  else
+    echo "ERROR: no SSH trust for ${GITLAB_HOST}. Supply a known_hosts line or a fingerprint." >&2
+    return 1
+  fi
+  [[ -n "$supplied" ]] || return 1
+  if known_hosts_has_host "$kh" "$GITLAB_HOST"; then
+    return 0
+  fi
+  if [[ -L "${HOME}/.ssh" || -L "$kh" ]]; then
+    die "refusing SSH trust symlink"
+  fi
+  if [[ ! -d "${HOME}/.ssh" ]]; then
+    mkdir -m 700 "${HOME}/.ssh" || die "cannot create ~/.ssh"
+  fi
+  [[ -d "${HOME}/.ssh" && ! -L "${HOME}/.ssh" ]] || die "refusing ~/.ssh"
+  if [[ ! -e "$kh" ]]; then
+    (umask 077 && : >"$kh") || die "cannot create known_hosts"
+  fi
+  [[ -f "$kh" && ! -L "$kh" ]] || die "refusing known_hosts"
+  chmod 600 "$kh" || die "cannot set known_hosts mode 600"
+  printf '%s\n' "$supplied" >>"$kh"
+  chmod 600 "$kh" || die "cannot set known_hosts mode 600"
+}
+
 vpn_on() {
+  init_state
   if vpn_status >/dev/null 2>&1; then
     echo "Already connected ($(tunnel_inet))"
     return 0
@@ -168,24 +512,20 @@ vpn_on() {
   for i in $(seq 1 45); do
     if vpn_status >/dev/null 2>&1; then
       echo "VPN connected ($(tunnel_inet))"
-      if [[ -n "${GITLAB_HOST}" ]]; then
-        mkdir -p "${HOME}/.ssh"
-        chmod 700 "${HOME}/.ssh"
-        if [[ -f "${HOME}/.ssh/known_hosts" ]]; then
-          ssh-keygen -R "$GITLAB_HOST" >/dev/null 2>&1 || true
-        fi
-        ssh-keyscan -T 5 "$GITLAB_HOST" >>"${HOME}/.ssh/known_hosts" 2>/dev/null || true
-        chmod 600 "${HOME}/.ssh/known_hosts" 2>/dev/null || true
+      if ! install_gitlab_host_trust; then
+        echo "ERROR: GitLab SSH trust was not installed; known_hosts was left unchanged" >&2
+        vpn_off >/dev/null 2>&1 || true
+        return 1
       fi
       # Auth file not needed after tunnel is up
       rm -f "$VPN_AUTH_FILE"
       return 0
     fi
-    # Early fail if openvpn died
+    # Early fail if our openvpn died
     if [[ -f "$VPN_PID_FILE" ]]; then
       local pid
-      pid="$(cat "$VPN_PID_FILE" 2>/dev/null || true)"
-      if [[ -n "$pid" ]] && ! sudo kill -0 "$pid" 2>/dev/null; then
+      pid="$(tr -cd '0-9' < "$VPN_PID_FILE" 2>/dev/null || true)"
+      if [[ -n "$pid" ]] && ! pid_is_our_openvpn "$pid"; then
         break
       fi
     elif [[ "$i" -gt 3 ]]; then
@@ -202,7 +542,60 @@ vpn_on() {
   return 1
 }
 
+classify_ssh_probe() {
+  python3 - "$1" "$2" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+rc = int(sys.argv[2])
+low = text.lower()
+
+def has(phrases):
+    return any(phrase in low for phrase in phrases)
+
+if has((
+    "host key verification failed",
+    "remote host identification has changed",
+    "authenticity of host",
+    "no ed25519 host key is known",
+    "no ecdsa host key is known",
+    "no rsa host key is known",
+)):
+    print("host-key")
+elif has((
+    "unable to negotiate",
+    "no matching host key",
+    "no matching key exchange",
+    "no matching mac",
+    "no matching cipher",
+    "kex_exchange_identification",
+    "algorithm negotiation failed",
+)):
+    print("negotiation")
+elif has((
+    "connection refused",
+    "connection timed out",
+    "operation timed out",
+    "no route to host",
+    "network is unreachable",
+    "could not resolve hostname",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "connection reset by peer",
+)):
+    print("transport")
+elif has(("successfully authenticated", "welcome to gitlab")) or rc == 0:
+    print("authenticated")
+elif has(("permission denied", "authentication failed")):
+    print("auth-rejected")
+elif has(("connection closed",)):
+    print("transport")
+else:
+    print("unrecognized")
+PY
+}
+
 vpn_verify() {
+  init_state
   if ! vpn_status >/dev/null 2>&1; then
     echo "VERIFY FAIL: tunnel down"
     return 1
@@ -214,6 +607,7 @@ vpn_verify() {
     echo "VERIFY OK"
     return 0
   fi
+  require_gitlab_host
 
   # TCP reachability to GitLab SSH
   if command -v nc >/dev/null 2>&1; then
@@ -237,25 +631,36 @@ vpn_verify() {
     fi
   fi
 
-  # SSH handshake: 0 or 1 (welcome / auth) are both "path works"
+  : >"$SSH_PROBE_FILE"
+  chmod 600 "$SSH_PROBE_FILE"
   set +e
-  ssh -o BatchMode=yes -o ConnectTimeout=8 -o NumberOfPasswordPrompts=0 \
-    -T "git@${GITLAB_HOST}" >/tmp/vpnctl-sshprobe.out 2>&1
+  ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 \
+    -o NumberOfPasswordPrompts=0 -o PreferredAuthentications=publickey \
+    -T "git@${GITLAB_HOST}" >"$SSH_PROBE_FILE" 2>&1
   local rc=$?
   set -e
-  if [[ "$rc" -eq 0 || "$rc" -eq 1 ]]; then
-    echo "gitlab ssh handshake: ok (rc=$rc)"
-    head -2 /tmp/vpnctl-sshprobe.out 2>/dev/null || true
-  else
-    echo "gitlab ssh handshake: path up but auth failed (rc=$rc), expected without a GitLab-authorized key"
-    head -3 /tmp/vpnctl-sshprobe.out 2>/dev/null || true
-  fi
-  rm -f /tmp/vpnctl-sshprobe.out
+  local class
+  class="$(classify_ssh_probe "$SSH_PROBE_FILE" "$rc" 2>/dev/null || echo unrecognized)"
+  rm -f "$SSH_PROBE_FILE"
+  case "$class" in
+    authenticated|auth-rejected)
+      echo "gitlab ssh handshake: ok (${class})"
+      ;;
+    host-key|negotiation|transport|unrecognized)
+      echo "gitlab ssh handshake: FAIL ${class}"
+      return 1
+      ;;
+    *)
+      echo "gitlab ssh handshake: FAIL unrecognized"
+      return 1
+      ;;
+  esac
   echo "VERIFY OK"
   return 0
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  init_state
   case "${1:-status}" in
     on) vpn_on ;;
     off) vpn_off ;;

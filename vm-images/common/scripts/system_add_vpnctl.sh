@@ -17,7 +17,9 @@ sudo install -m 0755 "${WRAPPER_SRC}" /usr/local/bin/vpnctl
 sudo install -m 0755 "${INNER_SRC}" /usr/local/bin/vpnctl-inner.sh
 rm -f "${WRAPPER_SRC}" "${INNER_SRC}"
 
-if [[ -e /home/ubuntu/.config/vpnctl/op-vpn.env || -e /home/ubuntu/.config/vpnctl/op-account ]]; then
+if [[ -e /home/ubuntu/.config/vpnctl/op-vpn.env \
+   || -e /home/ubuntu/.config/vpnctl/op-account \
+   || -e /home/ubuntu/.config/vpnctl/gitlab-known-host ]]; then
   echo "ERROR: vpn pointer files must not be baked into the image"
   exit 1
 fi

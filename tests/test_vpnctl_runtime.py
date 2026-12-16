@@ -1,0 +1,483 @@
+"""Runtime checks for the vpnctl review findings.
+
+The scripts run under Homebrew bash. Stubs stand in for ip, sudo, ssh, and
+ssh-keyscan so the suite does not open a tunnel or touch the operator home.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+WRAPPER = REPOSITORY / "vm-images/common/scripts/vpnctl"
+INNER = REPOSITORY / "vm-images/common/scripts/vpnctl-inner.sh"
+BASH = Path("/opt/homebrew/bin/bash")
+PYTHON = Path("/opt/homebrew/opt/python@3.14/bin/python3.14")
+
+
+def _write_exec(path: Path, content: str) -> None:
+    path.write_text(content)
+    path.chmod(0o700)
+
+
+class VpnctlRuntimeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.runtime = self.root / "runtime"
+        self.runtime.mkdir()
+        self.runtime.chmod(0o700)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.sudo_log = self.root / "sudo.log"
+        self.keyscan_log = self.root / "keyscan.log"
+        self.keygen_log = self.root / "keygen.log"
+        self.ssh_log = self.root / "ssh.log"
+        _write_exec(self.bin / "bash", "")  # replaced by symlink below
+        (self.bin / "bash").unlink()
+        (self.bin / "bash").symlink_to(BASH)
+        (self.bin / "python3").symlink_to(PYTHON)
+        _write_exec(
+            self.bin / "ip",
+            "#!/bin/sh\n"
+            "addr=\"${IP_STUB_ADDR:-}\"\n"
+            "[ -n \"$addr\" ] || exit 0\n"
+            "echo \"2: tun0 inet ${addr}\"\n",
+        )
+        _write_exec(
+            self.bin / "sudo",
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$*\" >> \"${SUDO_LOG:?}\"\n"
+            "[ \"$1\" = kill ] || exit 0\n"
+            "pid=\n"
+            "for arg in \"$@\"; do\n"
+            "  case \"$arg\" in\n"
+            "    -*) ;;\n"
+            "    kill) ;;\n"
+            "    *) pid=$arg ;;\n"
+            "  esac\n"
+            "done\n"
+            "[ -n \"$pid\" ] && kill \"$pid\" 2>/dev/null || true\n"
+            "exit 0\n",
+        )
+        _write_exec(
+            self.bin / "seq",
+            "#!/bin/sh\n"
+            "i=$1\n"
+            "last=$2\n"
+            "while [ \"$i\" -le \"$last\" ]; do\n"
+            "  echo \"$i\"\n"
+            "  i=$((i + 1))\n"
+            "done\n",
+        )
+        _write_exec(
+            self.bin / "ssh-keyscan",
+            "#!/bin/sh\n"
+            "echo called >> \"${KEYSCAN_LOG:?}\"\n"
+            "[ \"${KEYSCAN_RC:-0}\" = 0 ] || exit \"${KEYSCAN_RC}\"\n"
+            "printf '%s\\n' \"${KEYSCAN_LINE:-}\"\n"
+            "exit 0\n",
+        )
+        _write_exec(
+            self.bin / "ssh-keygen",
+            "#!/bin/sh\n"
+            "echo called >> \"${KEYGEN_LOG:?}\"\n"
+            "exit 99\n",
+        )
+        _write_exec(
+            self.bin / "ssh",
+            "#!/bin/sh\n"
+            "echo called >> \"${SSH_LOG:?}\"\n"
+            "printf '%s' \"${SSH_STUB_MSG:-}\"\n"
+            "exit \"${SSH_STUB_RC:-255}\"\n",
+        )
+        _write_exec(self.bin / "nc", "#!/bin/sh\nexit \"${NC_STUB_RC:-0}\"\n")
+        _write_exec(self.bin / "curl", "#!/bin/sh\nprintf '%s' \"${CURL_STUB_CODE:-200}\"\n")
+        self.assertTrue(BASH.is_file(), "Homebrew bash is required")
+        self.assertTrue(PYTHON.is_file(), "python3.14 is required")
+
+    @staticmethod
+    def stop(proc: subprocess.Popen[bytes]) -> None:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    def env(self, **extra: str) -> dict[str, str]:
+        base = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "TMPDIR": str(self.root / "tmp"),
+            "XDG_RUNTIME_DIR": str(self.runtime),
+            "SUDO_LOG": str(self.sudo_log),
+            "KEYSCAN_LOG": str(self.keyscan_log),
+            "KEYGEN_LOG": str(self.keygen_log),
+            "SSH_LOG": str(self.ssh_log),
+            "GITLAB_HOST": "",
+        }
+        (self.root / "tmp").mkdir(exist_ok=True)
+        base.update(extra)
+        return base
+
+    def run_wrapper(self, *args: str, cwd: Path | None = None, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(BASH), str(WRAPPER), *args],
+            cwd=cwd or self.work,
+            env=self.env(**extra),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def run_inner(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(BASH), str(INNER), *args],
+            cwd=self.work,
+            env=self.env(**extra),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def run_trust(self, **extra: str) -> subprocess.CompletedProcess[str]:
+        script = f'source "{INNER}"\ninit_state\ninstall_gitlab_host_trust\n'
+        return subprocess.run(
+            [str(BASH), "-c", script],
+            cwd=self.work,
+            env=self.env(**extra),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_scripts_do_not_source_a_checkout_or_call_ssh_keygen(self) -> None:
+        wrapper = WRAPPER.read_text()
+        inner = INNER.read_text()
+        self.assertNotIn("$PWD/.env", wrapper)
+        self.assertNotIn(".claude/.env", wrapper)
+        self.assertIn("ENV_FILE", wrapper)
+        self.assertNotIn("ssh-keygen", inner)
+        self.assertNotIn("/tmp", inner)
+        for source in (wrapper, inner):
+            self.assertNotIn("hashdata", source.lower())
+            self.assertNotIn("op://", source)
+            self.assertNotIn("\u2014", source)
+            self.assertNotIn("\u2013", source)
+
+    def test_checkout_dotenv_is_not_executed(self) -> None:
+        marker = self.work / "pwned"
+        (self.work / ".env").write_text(
+            f'touch "{marker}"\n'
+            "VPN_USERNAME=user\n"
+            "VPN_PASSWORD=secret\n"
+            "VPN_OVPN=client\n"
+        )
+        (self.work / ".env").chmod(0o600)
+
+        started = self.run_wrapper("on")
+        checked = self.run_wrapper("verify")
+
+        self.assertNotEqual(started.returncode, 0, started.stderr)
+        self.assertIn("missing VPN secrets", started.stderr)
+        self.assertFalse(marker.exists(), started.stderr + checked.stderr)
+        self.assertNotIn("VERIFY OK", checked.stdout)
+
+    def test_explicit_env_file_still_loads(self) -> None:
+        marker = self.work / "pwned"
+        (self.work / ".env").write_text(f'touch "{marker}"\n')
+        creds = self.root / "credentials.env"
+        creds.write_text(
+            'VPN_USERNAME=user\n'
+            'VPN_PASSWORD=secret\n'
+            'VPN_OVPN="client\ndev tun\nremote vpn.example 1194"\n'
+        )
+        creds.chmod(0o600)
+
+        result = self.run_wrapper("on", ENV_FILE=str(creds))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("openvpn not installed", result.stderr)
+        self.assertNotIn("missing VPN secrets", result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_shared_tmp_is_not_the_state_dir(self) -> None:
+        shared = self.root / "shared-runtime"
+        shared.mkdir()
+        shared.chmod(0o777)
+        scratch = self.root / "scratch"
+        scratch.mkdir()
+
+        result = self.run_inner(
+            "status",
+            XDG_RUNTIME_DIR=str(shared),
+            TMPDIR=str(scratch),
+        )
+
+        state = self.home / ".local/state/vpnctl"
+        self.assertTrue(state.is_dir(), result.stderr)
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        self.assertFalse((shared / "vpnctl").exists(), result.stderr)
+        self.assertFalse((scratch / "vpnctl").exists(), result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_private_runtime_dir_is_used(self) -> None:
+        result = self.run_inner("status")
+
+        state = self.runtime / "vpnctl"
+        self.assertTrue(state.is_dir(), result.stderr)
+        self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o700)
+        self.assertFalse((self.home / ".local/state/vpnctl").exists())
+
+    def test_symlink_state_dir_is_refused(self) -> None:
+        target = self.root / "target"
+        target.mkdir()
+        link = self.root / "link"
+        link.symlink_to(target, target_is_directory=True)
+
+        result = self.run_inner("status", VPNCTL_STATE_DIR=str(link))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr)
+        self.assertFalse((target / "openvpn.pid").exists())
+
+    def test_other_owner_state_dir_is_refused(self) -> None:
+        _write_exec(self.bin / "id", "#!/bin/sh\nif [ \"$1\" = -u ]; then echo 65534; exit 0; fi\nexit 0\n")
+
+        result = self.run_inner("status")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("owner uid mismatch", result.stderr)
+
+    def test_off_does_not_signal_a_foreign_pid(self) -> None:
+        state = self.root / "state"
+        state.mkdir()
+        state.chmod(0o700)
+        sleeper = subprocess.Popen(["/bin/sleep", "30"])
+        self.addCleanup(self.stop, sleeper)
+        (state / "openvpn.pid").write_text(str(sleeper.pid))
+
+        result = self.run_inner("off", VPNCTL_STATE_DIR=str(state))
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("not signaling", result.stderr)
+        self.assertFalse(self.sudo_log.exists())
+        self.assertIsNone(sleeper.poll())
+
+    def test_off_signals_only_the_matching_openvpn(self) -> None:
+        state = self.root / "state"
+        state.mkdir()
+        state.chmod(0o700)
+        decoy = self.bin / "openvpn"
+        decoy.symlink_to(PYTHON)
+        config = state / "client.ovpn"
+        pid_file = state / "openvpn.pid"
+        log_file = state / "openvpn.log"
+        proc = subprocess.Popen(
+            [
+                str(decoy),
+                "-c",
+                "import time; time.sleep(30)",
+                "--config",
+                str(config),
+                "--daemon",
+                "vpnctl",
+                "--writepid",
+                str(pid_file),
+                "--log",
+                str(log_file),
+            ]
+        )
+        self.addCleanup(self.stop, proc)
+        pid_file.write_text(str(proc.pid))
+
+        result = self.run_inner("off", VPNCTL_STATE_DIR=str(state))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VPN disconnected", result.stdout)
+        self.assertIn(str(proc.pid), self.sudo_log.read_text())
+        proc.wait(timeout=5)
+
+    def _public_line(self, host: str = "gitlab.example") -> tuple[str, str]:
+        key = self.root / "id_ed25519"
+        subprocess.run(
+            ["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "fixture", "-f", str(key)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        _kind, blob, *_rest = (key.with_suffix(".pub")).read_text().split()
+        digest = hashlib.sha256(base64.b64decode(blob)).digest()
+        fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+        return f"{host} {_kind} {blob}", fingerprint
+
+    def test_existing_known_hosts_entry_is_preserved(self) -> None:
+        line, _fingerprint = self._public_line()
+        ssh_dir = self.home / ".ssh"
+        ssh_dir.mkdir(mode=0o700)
+        known = ssh_dir / "known_hosts"
+        known.write_text(line + "\n")
+        before = known.read_bytes()
+
+        result = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            KEYSCAN_LINE="gitlab.example ssh-ed25519 AAAA-from-scan",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(known.read_bytes(), before)
+        self.assertFalse(self.keyscan_log.exists(), result.stderr)
+        self.assertFalse(self.keygen_log.exists(), result.stderr)
+
+    def test_supplied_known_host_is_appended_without_a_scan(self) -> None:
+        line, _fingerprint = self._public_line()
+        supplied = self.home / ".config/vpnctl/gitlab-known-host"
+        supplied.parent.mkdir(parents=True)
+        supplied.write_text("# comment\n\n" + line + "\n")
+        supplied.chmod(0o600)
+
+        result = self.run_trust(GITLAB_HOST="gitlab.example", KEYSCAN_LINE="should-not-run")
+
+        known = self.home / ".ssh/known_hosts"
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(known.read_text(), line + "\n")
+        self.assertEqual(stat.S_IMODE(known.stat().st_mode), 0o600)
+        self.assertFalse(self.keyscan_log.exists(), result.stderr)
+        self.assertFalse(self.keygen_log.exists())
+
+    def test_bad_supplied_host_or_mode_does_not_write_known_hosts(self) -> None:
+        line, _fingerprint = self._public_line("other.example")
+        supplied = self.root / "gitlab-known-host"
+        supplied.write_text(line + "\n")
+        supplied.chmod(0o600)
+
+        wrong_host = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_KNOWN_HOST_FILE=str(supplied),
+        )
+        supplied.chmod(0o644)
+        wrong_mode = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_KNOWN_HOST_FILE=str(supplied),
+        )
+
+        self.assertNotEqual(wrong_host.returncode, 0, wrong_host.stderr)
+        self.assertNotEqual(wrong_mode.returncode, 0, wrong_mode.stderr)
+        self.assertIn("mode", wrong_mode.stderr)
+        self.assertFalse((self.home / ".ssh/known_hosts").exists())
+        self.assertFalse(self.keyscan_log.exists())
+
+    def test_scan_failure_or_mismatch_leaves_known_hosts_unchanged(self) -> None:
+        line, fingerprint = self._public_line()
+        failed = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_HOST_FINGERPRINT=fingerprint,
+            KEYSCAN_RC="1",
+        )
+        mismatched = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_HOST_FINGERPRINT="SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            KEYSCAN_LINE=line,
+        )
+
+        self.assertNotEqual(failed.returncode, 0, failed.stderr)
+        self.assertIn("unchanged", failed.stderr)
+        self.assertNotEqual(mismatched.returncode, 0, mismatched.stderr)
+        self.assertIn("unchanged", mismatched.stderr)
+        self.assertFalse((self.home / ".ssh/known_hosts").exists())
+        self.assertFalse(self.keygen_log.exists())
+
+    def test_matching_fingerprint_appends_only_that_key(self) -> None:
+        line, fingerprint = self._public_line()
+        scanned = "gitlab.example,10.9.9.9 " + " ".join(line.split()[1:])
+
+        result = self.run_trust(
+            GITLAB_HOST="gitlab.example",
+            GITLAB_HOST_FINGERPRINT=fingerprint,
+            KEYSCAN_LINE=scanned,
+        )
+
+        known = self.home / ".ssh/known_hosts"
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(known.read_text(), line + "\n")
+        self.assertNotIn("10.9.9.9", known.read_text())
+        self.assertFalse(self.keygen_log.exists())
+
+    def test_verify_classifies_ssh_failures(self) -> None:
+        cases = (
+            ("git@gitlab.example: Permission denied (publickey).\n", "255", 0, "auth-rejected", True),
+            ("Welcome to GitLab, @fixture!\n", "1", 0, "authenticated", True),
+            ("", "0", 0, "authenticated", True),
+            ("Host key verification failed.\n", "255", 1, "FAIL host-key", False),
+            ("Connection timed out\n", "255", 1, "FAIL transport", False),
+            ("Unable to negotiate with 10.0.0.1 port 22: no matching host key type found.\n", "255", 1, "FAIL negotiation", False),
+            ("unexpected banner\n", "1", 1, "FAIL unrecognized", False),
+        )
+        for message, rc, status, needle, ok in cases:
+            with self.subTest(needle=needle):
+                self.ssh_log.unlink(missing_ok=True)
+                result = self.run_inner(
+                    "verify",
+                    GITLAB_HOST="gitlab.example",
+                    VPNCTL_IFACE="tun0",
+                    IP_STUB_ADDR="10.8.0.2/32",
+                    SSH_STUB_MSG=message,
+                    SSH_STUB_RC=rc,
+                )
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn(needle, result.stdout)
+                if ok:
+                    self.assertIn("VERIFY OK", result.stdout)
+                else:
+                    self.assertNotIn("VERIFY OK", result.stdout)
+
+    def test_verify_stops_when_tcp_fails(self) -> None:
+        result = self.run_inner(
+            "verify",
+            GITLAB_HOST="gitlab.example",
+            VPNCTL_IFACE="tun0",
+            IP_STUB_ADDR="10.8.0.2/32",
+            NC_STUB_RC="1",
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gitlab ssh/22: FAIL", result.stdout)
+        self.assertNotIn("VERIFY OK", result.stdout)
+        self.assertFalse(self.ssh_log.exists())
+
+    def test_empty_gitlab_host_skips_the_probe(self) -> None:
+        result = self.run_inner(
+            "verify",
+            GITLAB_HOST="",
+            VPNCTL_IFACE="tun0",
+            IP_STUB_ADDR="10.8.0.2/32",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gitlab probe: skipped", result.stdout)
+        self.assertIn("VERIFY OK", result.stdout)
+        self.assertFalse(self.ssh_log.exists())
+
+    def test_image_does_not_bake_the_host_key_file(self) -> None:
+        provisioner = (REPOSITORY / "vm-images/common/scripts/system_add_vpnctl.sh").read_text()
+        self.assertIn("/home/ubuntu/.config/vpnctl/gitlab-known-host", provisioner)
+        for name in ("ubuntu26", "ubuntu26-arm64"):
+            text = (REPOSITORY / f"vm-images/aws/agentic/build/{name}/tests/goss.yaml").read_text()
+            self.assertIn("/home/ubuntu/.config/vpnctl/gitlab-known-host:", text)
+            self.assertIn("exists: false", text.split("/home/ubuntu/.config/vpnctl/gitlab-known-host:", 1)[1][:80])
+
+
+if __name__ == "__main__":
+    unittest.main()
