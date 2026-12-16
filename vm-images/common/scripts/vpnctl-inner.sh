@@ -394,10 +394,7 @@ if group == "":
     drop_gid = 0
 else:
     try:
-        if group.isdigit():
-            drop_gid = grp.getgrgid(int(group)).gr_gid
-        else:
-            drop_gid = grp.getgrnam(group).gr_gid
+        drop_gid = grp.getgrnam(group).gr_gid
     except (KeyError, OverflowError, ValueError, OSError):
         sys.stderr.write("ERROR: VPN profile group is not a local group\n")
         raise SystemExit(1)
@@ -1005,6 +1002,110 @@ PY
   chmod 600 "$kh" || return 1
 }
 
+validate_profile_group() {
+  # OpenVPN looks the group up by name. A token of digits is still a name.
+  # Reject an unknown group before the credential file is created. That
+  # includes a profile with no user directive and a user that is the caller.
+  local group
+  group="$(python3 - "$VPN_CONFIG_FILE" <<'PY'
+import sys
+path = sys.argv[1]
+space = b" \t\n\v\f\r"
+bom = b"\xef\xbb\xbf"
+
+def params_of(line):
+    params = []
+    i = 0
+    n = len(line)
+    while i < n:
+        while i < n and line[i] in space:
+            i += 1
+        if i >= n or line[i] in b"#;":
+            break
+        buf = bytearray()
+        quote = line[i]
+        if quote in b"'\"":
+            i += 1
+            while i < n and line[i] != quote:
+                if quote == ord('"') and line[i] == ord("\\") and i + 1 < n:
+                    i += 1
+                buf.append(line[i])
+                i += 1
+            if i < n and line[i] == quote:
+                i += 1
+            params.append(bytes(buf))
+            continue
+        while i < n and line[i] not in space:
+            if line[i] == ord("\\") and i + 1 < n:
+                i += 1
+            buf.append(line[i])
+            i += 1
+        params.append(bytes(buf))
+    return params
+
+def tag_name(token):
+    if len(token) >= 3 and token.startswith(b"--"):
+        token = token[2:]
+    if len(token) >= 2 and token.startswith(b"<") and token.endswith(b">"):
+        return token[1:-1]
+    return None
+
+def is_close(line, name):
+    i = 0
+    n = len(line)
+    while i < n and line[i] in space:
+        i += 1
+    return line.startswith(b"</" + name + b">", i)
+
+with open(path, "rb") as handle:
+    data = handle.read()
+if data and not data.endswith(b"\n"):
+    data += b"\n"
+lines = data.split(b"\n")[:-1]
+chosen_group = None
+inline = None
+for index, line in enumerate(lines):
+    if inline is not None:
+        if is_close(line, inline):
+            inline = None
+        continue
+    parsed = line[3:] if index == 0 and line.startswith(bom) else line
+    params = params_of(parsed)
+    if not params:
+        continue
+    name = tag_name(params[0])
+    if name is not None and len(params) == 1:
+        inline = name
+        continue
+    token = params[0][2:] if len(params[0]) >= 3 and params[0].startswith(b"--") else params[0]
+    if token == b"group" and len(params) == 2:
+        chosen_group = params[1]
+if chosen_group is None:
+    sys.exit(0)
+sys.stdout.buffer.write(chosen_group)
+PY
+)" || return 1
+  [[ -n "$group" ]] || return 0
+  if [[ "$group" == *$'\n'* || "$group" == *$'\r'* ]]; then
+    echo "ERROR: VPN profile group is not a local group name" >&2
+    return 1
+  fi
+  [[ "$group" =~ ^[A-Za-z_][-A-Za-z0-9._]*$ || "$group" =~ ^[0-9]+$ ]] \
+    || { echo "ERROR: VPN profile group is not a local group name" >&2; return 1; }
+  if ! python3 - "$group" <<'PY'
+import grp, sys
+name = sys.argv[1]
+try:
+    grp.getgrnam(name)
+except (KeyError, OverflowError, ValueError):
+    raise SystemExit(1)
+PY
+  then
+    echo "ERROR: VPN profile group is not a local group" >&2
+    return 1
+  fi
+}
+
 place_auth_for_drop_user() {
   # OpenVPN starts as root, then setuid()s to the profile user. With
   # auth-nocache and no server auth token it opens the auth file again
@@ -1012,6 +1113,7 @@ place_auth_for_drop_user() {
   # directory is readable by root and not by the dropped user.
   local drop_user drop_group drop_uid parent mode owner grp oth token dir src
   drop_group=""
+  validate_profile_group || return 1
   drop_user="$(python3 - "$VPN_CONFIG_FILE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -1122,10 +1224,7 @@ PY
 import grp, sys
 name = sys.argv[1]
 try:
-    if name.isdigit():
-        grp.getgrgid(int(name))
-    else:
-        grp.getgrnam(name)
+    grp.getgrnam(name)
 except (KeyError, OverflowError, ValueError):
     raise SystemExit(1)
 PY
@@ -1222,6 +1321,10 @@ vpn_on() {
   rm -f "$VPN_LOG_FILE"
   remove_vpn_secrets || return 1
   materialize_ovpn_config || return 1
+  if ! validate_profile_group; then
+    remove_vpn_secrets
+    return 1
+  fi
   printf '%s\n%s\n' "$VPN_USERNAME" "$VPN_PASSWORD" >"$VPN_AUTH_FILE"
   chmod 600 "$VPN_AUTH_FILE"
   # The tunnel is not up yet. A failed relocate must remove the credential

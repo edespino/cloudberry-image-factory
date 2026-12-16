@@ -172,8 +172,12 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn("ENV_FILE", wrapper)
         self.assertIn("absolute path", wrapper)
         self.assertIn("os.O_NOFOLLOW", wrapper)
+        self.assertIn("os.O_NONBLOCK", wrapper)
         self.assertIn("os.fstat", wrapper)
         self.assertNotIn("handle.read()", wrapper)
+        off_branch = wrapper.split("off)", 1)[1].split(";;", 1)[0]
+        self.assertIn("unset VPN_PASSWORD", off_branch)
+        self.assertLess(off_branch.index("unset VPN_PASSWORD"), off_branch.index('"$INNER"'))
         self.assertNotIn("ssh-keygen -t", inner)
         self.assertNotIn("ssh-keygen -q", inner)
         self.assertIn("ssh-keygen -F", inner)
@@ -199,6 +203,12 @@ class VpnctlRuntimeTests(unittest.TestCase):
         self.assertIn('token == b"user"', inner)
         self.assertIn('token == b"group"', inner)
         self.assertNotIn("getgrouplist", inner)
+        self.assertNotIn("getgrgid", inner)
+        on_body = inner.split("vpn_on()", 1)[1]
+        self.assertLess(
+            on_body.index("validate_profile_group"),
+            on_body.index("printf '%s\\n%s\\n' \"$VPN_USERNAME\" \"$VPN_PASSWORD\""),
+        )
         self.assertIn("auth.location", inner)
         self.assertIn("VPNCTL_AUTH_ROOT", inner)
         self.assertNotIn("tr -d '\\r'", inner)
@@ -1269,7 +1279,14 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertTrue(path.is_file(), result.stderr)
 
         with self.subTest(label="group-only"):
-            result = connect("group", "group nobody\n" + remote)
+            import grp
+            group_name = grp.getgrgid(os.getgid()).gr_name
+            plain = (group_name[:1].isalpha() or group_name[:1] == "_") and all(
+                ch.isalnum() or ch in "._-" for ch in group_name
+            )
+            if not plain:
+                group_name = grp.getgrgid(0).gr_name
+            result = connect("group", f"group {group_name}\n" + remote)
             state = self.root / "drop-group"
             auth_root = self.auth_base / "root-group"
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -1312,6 +1329,56 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             _state, _root, path = relocated("group-block")
             self.assertTrue(path.is_file(), result.stderr)
+
+        with self.subTest(label="group-only-missing"):
+            result = connect(
+                "group-missing",
+                "group vpnctl_missing_group\n" + remote,
+            )
+            state = self.root / "drop-group-missing"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local group", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+
+        with self.subTest(label="same-uid-missing-group"):
+            result = connect(
+                "self-missing-group",
+                f"user {me}\ngroup vpnctl_missing_group\n" + remote,
+            )
+            state = self.root / "drop-self-missing-group"
+            auth_root = self.auth_base / "root-self-missing-group"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local group", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertEqual(list(auth_root.iterdir()), [])
+
+        with self.subTest(label="numeric-group"):
+            import grp
+            gid_text = str(os.getgid())
+            try:
+                grp.getgrnam(gid_text)
+                gid_text = ""
+            except KeyError:
+                pass
+            if not gid_text:
+                for cand in ("4294967294", "999999"):
+                    try:
+                        grp.getgrnam(cand)
+                    except KeyError:
+                        gid_text = cand
+                        break
+            self.assertTrue(gid_text)
+            result = connect(
+                "numeric-group",
+                f"user nobody\ngroup {gid_text}\n" + remote,
+            )
+            state = self.root / "drop-numeric-group"
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("not a local group", result.stderr)
+            self.assertFalse((state / "auth.txt").exists())
+            self.assertFalse((state / "auth.location").exists())
 
         with self.subTest(label="extra-argument"):
             result = connect("extra", "user nobody extra\n" + remote)
@@ -2062,6 +2129,116 @@ class VpnctlRuntimeTests(unittest.TestCase):
             write_creds(real, custom, root_line=f"VPNCTL_AUTH_ROOT={custom}", secrets=True)
             (config / "credentials.env").symlink_to(real)
             stopped = run_off(state, config)
+            self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertTrue(secret.is_file())
+            self.assertEqual((state / "auth.location").read_text(), "f" * 32)
+            self.assertFalse(self.sudo_log.exists())
+
+        with self.subTest(label="creds-env-partial"):
+            first, first_secret, state = plant_off("creds-partial-a", 0o600)
+            second, second_secret, _ignored = plant_off("creds-partial-b", 0o600)
+            config = self.root / "vpnctl-config-partial"
+            config.mkdir()
+            config.chmod(0o700)
+            marker = self.root / "partial-sourced"
+            envf = self.root / "partial.env"
+            envf.write_text(
+                "VPN_OVPN=client\n"
+                f"VPNCTL_AUTH_ROOT={first}\n"
+                f"touch {marker}\n"
+            )
+            envf.chmod(0o600)
+            write_creds(
+                config / "credentials.env",
+                second,
+                root_line=f"VPNCTL_AUTH_ROOT={second}",
+                secrets=True,
+            )
+            stopped = run_off(
+                state,
+                config,
+                ENV_FILE=str(envf),
+                VPN_USERNAME="user",
+                VPN_PASSWORD="secret-partial",
+            )
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(first_secret.exists())
+            self.assertTrue(second_secret.is_file())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertFalse(marker.exists())
+            self.assertNotIn("secret-partial", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-prior-var"):
+            custom, secret, state = plant_off("creds-prior", 0o600)
+            config = self.root / "vpnctl-config-prior"
+            config.mkdir()
+            config.chmod(0o700)
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                "VPN_OVPN=client\n"
+                f"SOME_DIR={custom}\n"
+                'VPNCTL_AUTH_ROOT="$SOME_DIR"\n'
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(secret.exists())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-multiline-ovpn"):
+            real, real_secret, state = plant_off("creds-ml-real", 0o600)
+            _wrong, wrong_secret, _ignored = plant_off("creds-ml-wrong", 0o600)
+            config = self.root / "vpnctl-config-ml"
+            config.mkdir()
+            config.chmod(0o700)
+            creds = config / "credentials.env"
+            creds.write_text(
+                "VPN_USERNAME=user\n"
+                "VPN_PASSWORD=secret\n"
+                'VPN_OVPN="client\n'
+                f"VPNCTL_AUTH_ROOT={_wrong}\n"
+                'remote vpn.example 1194"\n'
+                f"VPNCTL_AUTH_ROOT={real}\n"
+            )
+            creds.chmod(0o600)
+            stopped = run_off(state, config)
+            self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+            self.assertFalse(real_secret.exists())
+            self.assertTrue(wrong_secret.is_file())
+            self.assertFalse((state / "auth.location").exists())
+            self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        with self.subTest(label="creds-fifo"):
+            _custom, secret, state = plant_off("creds-fifo", 0o600)
+            config = self.root / "vpnctl-config-fifo"
+            config.mkdir()
+            config.chmod(0o700)
+            fifo = config / "credentials.env"
+            os.mkfifo(fifo, 0o600)
+            fifo.chmod(0o600)
+            if up.exists():
+                up.unlink()
+            if self.sudo_log.exists():
+                self.sudo_log.unlink()
+            try:
+                stopped = subprocess.run(
+                    [self.bash, str(WRAPPER), "off"],
+                    cwd=self.work,
+                    env=self.env(
+                        VPNCTL_STATE_DIR=str(state),
+                        VPNCTL_CONFIG_DIR=str(config),
+                        IP_UP_FILE=str(up),
+                    ),
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                self.fail("off hung on a fifo credentials file")
             self.assertNotEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
             self.assertTrue(secret.is_file())
             self.assertEqual((state / "auth.location").read_text(), "f" * 32)
