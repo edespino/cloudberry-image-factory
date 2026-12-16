@@ -158,6 +158,10 @@ class Scan:
         self.group = 0
 
     def end_line(self):
+        # Digits with no redirection are a command name. '2' at the end
+        # of the line does not replace an earlier root.
+        if self.phase == "fd":
+            self.command_prefix = True
         if self.saw_value and not self.committed:
             if self.open_quote or self.escape:
                 self.line_bad = True
@@ -341,12 +345,12 @@ class Scan:
                 self.phase = "skip"
                 self._skip(byte)
                 return
-            # '(' at the start of a word opens a subshell. The matching
-            # ')' is a word boundary, so '#' right after it is a comment.
+            # '(' opens a subshell and is a word boundary. '#' immediately
+            # after it is a comment, and so is '#' after the matching ')'.
             if byte == 0x28 and not self.key:
                 self.phase = "skip"
                 self.group += 1
-                self.word_start = False
+                self.word_start = True
                 return
             # An assignment name is only letters, digits, and '_'.
             # A quote, '$', or backslash here belongs to a command word.
@@ -370,6 +374,11 @@ class Scan:
             # The value word is over. Do not keep its '$' for this byte.
             self.dollar = False
             self.escape = False
+            # A digit may start an fd redirection (2>/dev/null) or a
+            # command name (2). The next byte decides.
+            if 48 <= byte <= 57:
+                self.phase = "fd"
+                return
             self.phase = "skip"
             self.word_start = True
             # A list operator or redirection marks the assignment bad.
@@ -378,6 +387,22 @@ class Scan:
                 self.line_bad = True
             elif byte != 0x23:
                 self.command_prefix = True
+            self._skip(byte)
+            return
+        if self.phase == "fd":
+            if 48 <= byte <= 57:
+                return
+            self.dollar = False
+            self.escape = False
+            self.phase = "skip"
+            # '<' or '>' after the digits is the redirection. Any other
+            # byte means the digits were a command name.
+            if byte in (0x3C, 0x3E):
+                self.line_bad = True
+                self.word_start = True
+            else:
+                self.command_prefix = True
+                self.word_start = False
             self._skip(byte)
             return
         self._value(byte)
@@ -432,7 +457,7 @@ class Scan:
             and not self.ticks
         ):
             self.group += 1
-            self.word_start = False
+            self.word_start = True
             return
         if self.dollar and byte == 0x27 and not self.ticks:
             self.dollar = False

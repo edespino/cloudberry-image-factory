@@ -3005,6 +3005,10 @@ class VpnctlRuntimeTests(unittest.TestCase):
             ("creds-tail-amp", "{other} &"),
             ("creds-tail-pipe", "{other} |"),
             ("creds-tail-redir", "{other} > /dev/null"),
+            ("creds-tail-fd", "{other} 2>/dev/null"),
+            ("creds-tail-fd-dup", "{other} 2>&1"),
+            ("creds-tail-fd-ten", "{other} 10>/dev/null"),
+            ("creds-tail-fd-append", "{other} 2>>/dev/null"),
         )
         for tail_label, tail_form in tail_forms:
             with self.subTest(label=tail_label):
@@ -3040,6 +3044,44 @@ class VpnctlRuntimeTests(unittest.TestCase):
                 self.assertEqual((state / "auth.location").read_text(), token)
                 self.assertEqual((state / "auth.root").read_bytes(), str(real).encode())
                 self.assertFalse(self.sudo_log.exists())
+
+        digit_cmds = (
+            ("creds-tail-digit-cmd", "{other} 2"),
+            ("creds-tail-digit-space", "{other} 2 > /dev/null"),
+        )
+        for digit_label, digit_form in digit_cmds:
+            with self.subTest(label=digit_label):
+                token = "f" * 32
+                real = self.auth_base / (digit_label + "-real")
+                other = self.auth_base / (digit_label + "-other")
+                secret = plant_named(real, token)
+                state = self.root / ("drop-" + digit_label)
+                state.mkdir()
+                state.chmod(0o700)
+                (state / "auth.location").write_text(token)
+                (state / "auth.location").chmod(0o600)
+                (state / "auth.root").write_bytes(str(real).encode())
+                (state / "auth.root").chmod(0o600)
+                config = self.root / ("vpnctl-config-" + digit_label)
+                config.mkdir()
+                config.chmod(0o700)
+                creds = config / "credentials.env"
+                creds.write_text(
+                    "VPN_USERNAME=user\n"
+                    "VPN_PASSWORD=secret\n"
+                    "VPN_OVPN=client\n"
+                    f"VPNCTL_AUTH_ROOT={real}\n"
+                    "VPNCTL_AUTH_ROOT="
+                    + digit_form.replace("{other}", str(other))
+                    + "\n"
+                )
+                creds.chmod(0o600)
+                stopped = run_off(state, config)
+                self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                self.assertFalse(secret.exists())
+                self.assertFalse((state / "auth.location").exists())
+                self.assertFalse((state / "auth.root").exists())
+                self.assertNotIn("secret", stopped.stdout + stopped.stderr)
 
         with self.subTest(label="creds-comment-separator"):
             token = "f" * 32
@@ -3169,6 +3211,43 @@ class VpnctlRuntimeTests(unittest.TestCase):
             self.assertFalse((state / "auth.location").exists())
             self.assertFalse((state / "auth.root").exists())
             self.assertNotIn("secret", stopped.stdout + stopped.stderr)
+
+        open_parens = (
+            ("creds-comment-paren-open", '(#"comment\ntrue\n)\n'),
+            ("creds-comment-paren-open-sep", 'true;(#"comment\ntrue\n)\n'),
+        )
+        for open_label, open_line in open_parens:
+            with self.subTest(label=open_label):
+                token = "f" * 32
+                real = self.auth_base / (open_label + "-real")
+                earlier = self.auth_base / (open_label + "-early")
+                secret = plant_named(real, token)
+                state = self.root / ("drop-" + open_label)
+                state.mkdir()
+                state.chmod(0o700)
+                (state / "auth.location").write_text(token)
+                (state / "auth.location").chmod(0o600)
+                (state / "auth.root").write_bytes(str(real).encode())
+                (state / "auth.root").chmod(0o600)
+                config = self.root / ("vpnctl-config-" + open_label)
+                config.mkdir()
+                config.chmod(0o700)
+                creds = config / "credentials.env"
+                creds.write_text(
+                    "VPN_USERNAME=user\n"
+                    "VPN_PASSWORD=secret\n"
+                    "VPN_OVPN=client\n"
+                    f"VPNCTL_AUTH_ROOT={earlier}\n"
+                    + open_line
+                    + f"VPNCTL_AUTH_ROOT={real}\n"
+                )
+                creds.chmod(0o600)
+                stopped = run_off(state, config)
+                self.assertEqual(stopped.returncode, 0, stopped.stdout + stopped.stderr)
+                self.assertFalse(secret.exists())
+                self.assertFalse((state / "auth.location").exists())
+                self.assertFalse((state / "auth.root").exists())
+                self.assertNotIn("secret", stopped.stdout + stopped.stderr)
 
         quoted_words = (
             ("creds-quoted-word", 'echo"start\nVPNCTL_AUTH_ROOT={wrong}\nend"'),
