@@ -154,6 +154,8 @@ class Scan:
         self.seen_export = False
         self.comment = False
         self.word_start = False
+        self.command_prefix = False
+        self.group = 0
 
     def end_line(self):
         if self.saw_value and not self.committed:
@@ -197,6 +199,10 @@ class Scan:
         if self.committed:
             return
         self.committed = True
+        # VAR=value command does not survive the command. It is not a
+        # failed assignment, so a later expanded auth root can replay.
+        if self.command_prefix:
+            return
         if self.is_root:
             self._commit_root()
             return
@@ -335,6 +341,13 @@ class Scan:
                 self.phase = "skip"
                 self._skip(byte)
                 return
+            # '(' at the start of a word opens a subshell. The matching
+            # ')' is a word boundary, so '#' right after it is a comment.
+            if byte == 0x28 and not self.key:
+                self.phase = "skip"
+                self.group += 1
+                self.word_start = False
+                return
             # An assignment name is only letters, digits, and '_'.
             # A quote, '$', or backslash here belongs to a command word.
             # Track it from this byte so a newline inside the quote does
@@ -360,7 +373,7 @@ class Scan:
             self.phase = "skip"
             self.word_start = True
             if byte != 0x23:
-                self.line_bad = True
+                self.command_prefix = True
             self._skip(byte)
             return
         self._value(byte)
@@ -404,6 +417,15 @@ class Scan:
             self.dollar = False
             self.word_start = False
             return
+        if (
+            byte == 0x28
+            and self.word_start
+            and self.depth == 0
+            and not self.ticks
+        ):
+            self.group += 1
+            self.word_start = False
+            return
         if self.dollar and byte == 0x27 and not self.ticks:
             self.dollar = False
             self.open_quote = "ansi"
@@ -442,6 +464,12 @@ class Scan:
             if self.depth > 0:
                 self.depth -= 1
             self.word_start = False
+            return
+        if byte == 0x29 and self.group > 0 and not self.ticks:
+            self.group -= 1
+            # The subshell is closed. '#' immediately after ')' is a
+            # comment, including a quote in that comment.
+            self.word_start = True
             return
         if (
             byte == 0x23

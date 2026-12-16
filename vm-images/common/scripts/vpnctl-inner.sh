@@ -211,8 +211,17 @@ if not (
 ' "$pid" "$VPN_CONFIG_FILE" "$VPN_PID_FILE"
 }
 
+# The selected root is the exported value, including a trailing LF.
+# Command substitution would remove those LFs and a prefix record
+# would match.
+set_auth_parent() {
+  printf -v "$1" '%s' "${VPNCTL_AUTH_ROOT:-/run/vpnctl}"
+}
+
 auth_parent() {
-  printf '%s' "${VPNCTL_AUTH_ROOT:-/run/vpnctl}"
+  local parent
+  set_auth_parent parent
+  printf '%s' "$parent"
 }
 
 # Absolute, no trailing slash, no empty, "." or ".." component. "foo..bar"
@@ -377,12 +386,13 @@ abandon_auth_dir() {
   rm -f -- "$loc" "${STATE_DIR}/auth.root"
 }
 
-# Return 0 when auth.root is absent or names the selected parent.
-# A symlink, a non-file, or a different path returns 1. This reads
-# only. Callers must run it before sudo and before any delete.
+# Return 0 when auth.root is absent or its bytes are exactly the
+# selected parent. A trailing LF on the exported value is part of
+# that parent. A symlink, a non-file, or a different path returns 1.
+# This reads only. Callers must run it before sudo and before any delete.
 auth_root_record_ok() {
   local parent rootf rc
-  parent="$(auth_parent)"
+  set_auth_parent parent
   rootf="${STATE_DIR}/auth.root"
   [[ -e "$rootf" || -L "$rootf" ]] || return 0
   if [[ -L "$rootf" || ! -f "$rootf" ]]; then
@@ -423,7 +433,7 @@ remove_vpn_secrets() {
     return 1
   fi
   token="$raw"
-  parent="$(auth_parent)"
+  set_auth_parent parent
   if ! auth_root_ok "$parent"; then
     echo "ERROR: refusing auth root" >&2
     return 1
