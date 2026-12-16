@@ -422,7 +422,7 @@ file:
     filetype: file
 
   # VPN control scripts, on the default PATH.
-  # The pointer and the account file are supplied on the host, not in the image.
+  # The pointer, the account file, and the GitLab host key are supplied on the host, not in the image.
   /usr/local/bin/vpnctl:
     exists: true
     mode: "0755"
@@ -434,6 +434,8 @@ file:
   /home/ubuntu/.config/vpnctl/op-vpn.env:
     exists: false
   /home/ubuntu/.config/vpnctl/op-account:
+    exists: false
+  /home/ubuntu/.config/vpnctl/gitlab-known-host:
     exists: false
 
   # Swap file configuration

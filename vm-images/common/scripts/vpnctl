@@ -6,13 +6,39 @@
 #
 # Secrets (first hit wins):
 #   1) already-exported VPN_OVPN (raw) or VPN_CONFIG_BASE64, plus username and password
-#   2) ENV_FILE (if set), sourced, mode must be 600 or 400
-#   3) ~/.config/vpnctl/credentials.env (mode 600 or 400)
+#   2) ENV_FILE (if set), sourced, mode 600 or 400, owned by the caller
+#   3) ~/.config/vpnctl/credentials.env (mode 600 or 400, owned by the caller)
 #   4) op run using the host pointer file, op-account, and the bootstrap token
 #      Account address: one line in ~/.config/vpnctl/op-account (mode 600 or 400)
 #      The pointer file is supplied on the host. It is not part of the image.
-#   5) ~/.claude/.env then $PWD/.env (legacy)
+# A checkout .env is never read. Implicit dotenv files are not shell-sourced.
 set -euo pipefail
+
+file_owner() {
+  local out
+  if out="$(stat -c '%u' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if out="$(stat -f '%u' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
+}
+
+file_mode() {
+  local out
+  if out="$(stat -c '%a' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  if out="$(stat -f '%OLp' "$1" 2>/dev/null)" && [[ "$out" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$out"
+    return 0
+  fi
+  return 1
+}
 
 resolve_self() {
   local src="${BASH_SOURCE[0]}"
@@ -42,10 +68,10 @@ have_secrets() {
 
 load_creds_file() {
   local f="$1"
-  [[ -f "$f" ]] || return 1
+  [[ -f "$f" && ! -L "$f" ]] || return 1
   local mode owner
-  mode="$(stat -c '%a' "$f")"
-  owner="$(stat -c '%u' "$f")"
+  mode="$(file_mode "$f")" || die "cannot stat $f"
+  owner="$(file_owner "$f")" || die "cannot stat $f"
   [[ "$owner" == "$(id -u)" ]] || die "refusing $f (owner uid mismatch)"
   [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing $f (mode $mode; require 600 or 400)"
   set -a
@@ -59,30 +85,16 @@ try_load_local_secrets() {
   have_secrets && return 0
   [[ -n "${ENV_FILE:-}" ]] && load_creds_file "$ENV_FILE" && return 0
   load_creds_file "$HOST_CREDS" && return 0
-  if [[ -f "${HOME}/.claude/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "${HOME}/.claude/.env"
-    set +a
-    have_secrets && return 0
-  fi
-  if [[ -f "${PWD}/.env" ]]; then
-    set -a
-    # shellcheck disable=SC1090
-    source "${PWD}/.env"
-    set +a
-    have_secrets && return 0
-  fi
   return 1
 }
 
 # Print the account address on stdout. Never include it in an error.
 read_op_account() {
   local mode owner line raw extra
-  [[ -f "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
+  [[ -f "$OP_ACCOUNT_FILE" && ! -L "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
   [[ -r "$OP_ACCOUNT_FILE" ]] || die "cannot read ${OP_ACCOUNT_FILE}"
-  mode="$(stat -c '%a' "$OP_ACCOUNT_FILE")"
-  owner="$(stat -c '%u' "$OP_ACCOUNT_FILE")"
+  mode="$(file_mode "$OP_ACCOUNT_FILE")" || die "cannot stat ${OP_ACCOUNT_FILE}"
+  owner="$(file_owner "$OP_ACCOUNT_FILE")" || die "cannot stat ${OP_ACCOUNT_FILE}"
   [[ "$owner" == "$(id -u)" ]] || die "refusing ${OP_ACCOUNT_FILE} (owner uid mismatch)"
   [[ "$mode" == "600" || "$mode" == "400" ]] || die "refusing ${OP_ACCOUNT_FILE} (mode ${mode}; require 600 or 400)"
   line=""
@@ -110,9 +122,10 @@ run_via_op() {
   command -v op >/dev/null 2>&1 || return 1
   [[ -f "$OP_ENV_FILE" ]] || return 1
   [[ -f "$BOOTSTRAP_TOKEN_FILE" ]] || return 1
-  mode="$(stat -c '%a' "$BOOTSTRAP_TOKEN_FILE")"
+  [[ -L "$BOOTSTRAP_TOKEN_FILE" ]] && die "refusing bootstrap-token symlink"
+  mode="$(file_mode "$BOOTSTRAP_TOKEN_FILE")" || die "cannot stat bootstrap-token"
   [[ "$mode" == "600" || "$mode" == "400" ]] || die "bootstrap-token mode ${mode} unsafe"
-  [[ -f "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
+  [[ -f "$OP_ACCOUNT_FILE" && ! -L "$OP_ACCOUNT_FILE" ]] || die "missing ${OP_ACCOUNT_FILE}"
   account="$(read_op_account)"
   exec env OP_SERVICE_ACCOUNT_TOKEN="$(cat "$BOOTSTRAP_TOKEN_FILE")" \
     op run --account "$account" --env-file "$OP_ENV_FILE" -- \
@@ -174,10 +187,10 @@ cmd_doctor() {
   echo "ip: $(command -v ip || echo /usr/sbin/ip)"
   echo "sudo -n: $(sudo -n true 2>/dev/null && echo ok || echo FAIL)"
   echo "op: $(command -v op || echo MISSING)"
-  echo "bootstrap-token: $( [[ -f $BOOTSTRAP_TOKEN_FILE ]] && stat -c 'present mode=%a' "$BOOTSTRAP_TOKEN_FILE" || echo absent )"
+  echo "bootstrap-token: $( [[ -f $BOOTSTRAP_TOKEN_FILE ]] && echo "present mode=$(file_mode "$BOOTSTRAP_TOKEN_FILE")" || echo absent )"
   echo "op-env: $OP_ENV_FILE ($( [[ -f $OP_ENV_FILE ]] && echo present || echo absent ))"
-  echo "op-account: $( [[ -f $OP_ACCOUNT_FILE ]] && stat -c 'present mode=%a' "$OP_ACCOUNT_FILE" || echo absent )"
-  echo "host creds: $HOST_CREDS ($( [[ -f $HOST_CREDS ]] && stat -c 'present mode=%a' "$HOST_CREDS" || echo absent ))"
+  echo "op-account: $( [[ -f $OP_ACCOUNT_FILE ]] && echo "present mode=$(file_mode "$OP_ACCOUNT_FILE")" || echo absent )"
+  echo "host creds: $HOST_CREDS ($( [[ -f $HOST_CREDS ]] && echo "present mode=$(file_mode "$HOST_CREDS")" || echo absent ))"
   echo "ambient secrets: $(have_secrets && echo set || echo unset)"
   echo "inner: $INNER ($( [[ -x $INNER ]] && echo executable || echo MISSING ))"
   echo "glab: $(command -v glab || echo MISSING)"
@@ -214,7 +227,6 @@ main() {
         if ! have_secrets; then
           run_via_op "$cmd" || true
         fi
-        try_load_local_secrets || true
       fi
       if [[ "$cmd" == "on" ]]; then
         have_secrets || die "missing VPN secrets. Export VPN_OVPN or VPN_CONFIG_BASE64 with VPN_USERNAME and VPN_PASSWORD, or provide ${HOST_CREDS} mode 600 or 400, or ${OP_ENV_FILE} with ${OP_ACCOUNT_FILE} and a bootstrap token."
@@ -230,10 +242,17 @@ Usage: vpnctl {on|off|status|verify|doctor}
 
 Secrets, first hit wins:
   1. VPN_OVPN or VPN_CONFIG_BASE64, plus VPN_USERNAME and VPN_PASSWORD
-  2. ENV_FILE, mode 600 or 400
-  3. ~/.config/vpnctl/credentials.env, mode 600 or 400
+  2. ENV_FILE, mode 600 or 400, owned by the caller
+  3. ~/.config/vpnctl/credentials.env, mode 600 or 400, owned by the caller
   4. op run using the host pointer, op-account, and the bootstrap token
-  5. ~/.claude/.env, then $PWD/.env
+
+A checkout .env is not read.
+
+GitLab, when GITLAB_HOST is set:
+  An existing known_hosts entry is left in place.
+  Otherwise set GITLAB_KNOWN_HOST_FILE (one known_hosts line, mode 600 or 400)
+  or GITLAB_HOST_FINGERPRINT (SHA256). The image does not supply either.
+  GITLAB_HOST empty skips host trust and the GitLab probe.
 EOF
       ;;
     *) die "usage: vpnctl {on|off|status|verify|doctor}" ;;
