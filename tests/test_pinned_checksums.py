@@ -45,7 +45,7 @@ MAVEN_SHA = (
     "bffb84518cde74c679bd76870247c6528683abdd620581bffa90f95d92d175aa"
 )
 MAVEN_URL = (
-    "https://downloads.apache.org/maven/maven-3/3.10.0/binaries/"
+    "https://archive.apache.org/dist/maven/maven-3/3.10.0/binaries/"
     "apache-maven-3.10.0-bin.tar.gz"
 )
 
