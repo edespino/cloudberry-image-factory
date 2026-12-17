@@ -16,6 +16,7 @@ gossfile:
 package:
   # Version control and development tools
   git: {installed: true}
+  patch: {installed: true}
   glow: {installed: true}
   vim-common: {installed: true}
   tmux: {installed: true}

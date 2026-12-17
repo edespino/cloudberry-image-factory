@@ -9,6 +9,7 @@ gossfile:
 
 package:
   git: {installed: true}
+  patch: {installed: true}
   glow: {installed: true}
   vim: {installed: true}
   tmux: {installed: true}
