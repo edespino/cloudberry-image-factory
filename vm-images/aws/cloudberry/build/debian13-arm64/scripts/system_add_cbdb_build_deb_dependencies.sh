@@ -23,6 +23,7 @@ sudo apt-get install -y \
     g++ \
     gcc \
     git \
+    patch \
     gnupg \
     htop \
     libapr1-dev \

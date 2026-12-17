@@ -18,6 +18,7 @@ sudo apt-get install -y \
      ca-certificates \
      curl \
      git \
+     patch \
      gnupg \
      jq \
      make \
