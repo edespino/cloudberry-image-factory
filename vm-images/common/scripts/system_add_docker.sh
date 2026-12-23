@@ -114,8 +114,10 @@ case "$OS" in
         # Update package index
         sudo apt-get update
 
-        # Install prerequisites (including lsb-release for codename detection)
-        sudo apt-get install -y apt-transport-https ca-certificates curl software-properties-common gnupg lsb-release
+        # Debian 13 removed software-properties-common. This branch writes the
+        # Docker source list directly and does not call add-apt-repository.
+        # lsb-release supplies the codename.
+        sudo apt-get install -y apt-transport-https ca-certificates curl gnupg lsb-release
 
         # Add Docker's official GPG key
         curl -fsSL https://download.docker.com/linux/debian/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg

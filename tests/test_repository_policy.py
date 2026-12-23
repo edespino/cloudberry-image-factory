@@ -203,6 +203,24 @@ class RepositoryPolicyTests(unittest.TestCase):
                     self.assertIn("common-docker.yaml", goss)
                     self.assertIn("docker-ce:", goss)
 
+    def test_debian_docker_install_skips_the_removed_trixie_package(self) -> None:
+        script = (
+            REPOSITORY / "vm-images/common/scripts/system_add_docker.sh"
+        ).read_text()
+        ubuntu = script.split("ubuntu)", 1)[1].split("debian)", 1)[0]
+        debian = script.split("debian)", 1)[1].split("rocky|rhel|centos)", 1)[0]
+        debian_installs = [
+            line
+            for line in debian.splitlines()
+            if "apt-get install" in line and not line.strip().startswith("#")
+        ]
+        self.assertIn("software-properties-common", ubuntu)
+        self.assertTrue(debian_installs)
+        for line in debian_installs:
+            self.assertNotIn("software-properties-common", line)
+        self.assertIn("lsb-release", debian)
+        self.assertIn("gnupg", debian)
+
     def test_synxdb_cloud_templates_require_no_cloudsmith_variables(self) -> None:
         templates = sorted(
             (REPOSITORY / "vm-images/aws/synxdb-cloud/build").glob(
