@@ -5,6 +5,7 @@ gossfile:
   ../../common/tests/common-golang.yaml: {}
   ../../common/tests/common-users.yaml: {}
   ../../common/tests/common-security.yaml: {}
+  ../../common/tests/common-docker.yaml: {}
   ../../common/tests/common-motd.yaml: {}
 
 package:
@@ -36,6 +37,10 @@ package:
   lsof: {installed: true}
   meson: {installed: true}
   ninja-build: {installed: true}
+
+  docker-ce: {installed: true}
+  docker-ce-cli: {installed: true}
+  containerd.io: {installed: true}
 
 service:
   # Installed at first boot from cloud-init (common/cloud-init/ssm-agent-deb.yaml).
