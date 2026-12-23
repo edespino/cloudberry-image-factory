@@ -195,7 +195,13 @@ class RepositoryPolicyTests(unittest.TestCase):
                 # targets do not ship.
                 self.assertNotIn("common/scripts/system_config_java_home.sh", pkr)
                 self.assertIn("system_config_java21_home.sh", pkr)
-                self.assertNotIn("system_add_docker.sh", pkr)
+                if target.startswith("rocky10"):
+                    self.assertNotIn("system_add_docker.sh", pkr)
+                    self.assertNotIn("common-docker.yaml", goss)
+                else:
+                    self.assertIn("system_add_docker.sh", pkr)
+                    self.assertIn("common-docker.yaml", goss)
+                    self.assertIn("docker-ce:", goss)
 
     def test_synxdb_cloud_templates_require_no_cloudsmith_variables(self) -> None:
         templates = sorted(
