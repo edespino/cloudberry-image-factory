@@ -111,8 +111,12 @@ file:
 command:
   "java -version":
     exit-status: 0
-    stderr: ["openjdk version"]
+    stderr: ["openjdk version \"21"]
     timeout: 5000
+  "/usr/local/bin/mvn --version":
+    exit-status: 0
+    stdout: ["Apache Maven 3.10.0"]
+    timeout: 10000
   "/usr/bin/meson --version":
     exit-status: 0
     timeout: 5000

@@ -106,9 +106,32 @@ build {
     script = "scripts/system_add_cbdb_build_rpm_dependencies.sh"
   }
 
+  # Match kernel-modules-extra to the repo kernel before Docker's modprobe.
+  # The reboot provisioner below must run before system_add_docker.sh.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_rocky10_docker_kernel.sh"
+  }
+
+  provisioner "shell" {
+    inline            = ["sudo reboot"]
+    expect_disconnect = true
+  }
+
+  provisioner "shell" {
+    pause_before = "30s"
+    inline = [
+      "echo 'Back online after kernel upgrade, running kernel:'",
+      "uname -r"
+    ]
+  }
+
   # Java 21. Do not use system_config_java_home.sh: it requires Java 8.
   provisioner "shell" {
-    script = "scripts/system_config_java21_home.sh"
+    script = "../../../../common/scripts/system_config_java21_home.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_maven.sh"
   }
 
   provisioner "shell" {
@@ -208,6 +231,10 @@ build {
 
   provisioner "shell" {
     script = "../../../../common/scripts/system_add_goss.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_docker.sh"
   }
 
   # Per-instance gpadmin/cbadmin SSH keys, generated at first boot.

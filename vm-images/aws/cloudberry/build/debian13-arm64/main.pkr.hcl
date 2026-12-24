@@ -109,7 +109,11 @@ build {
 
   # OpenJDK 21. Do not use system_config_java_home.sh: it requires Java 8.
   provisioner "shell" {
-    script = "scripts/system_config_java21_home.sh"
+    script = "../../../../common/scripts/system_config_java21_home.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_maven.sh"
   }
 
   provisioner "shell" {

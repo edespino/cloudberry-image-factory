@@ -195,13 +195,16 @@ class RepositoryPolicyTests(unittest.TestCase):
                 # targets do not ship.
                 self.assertNotIn("common/scripts/system_config_java_home.sh", pkr)
                 self.assertIn("system_config_java21_home.sh", pkr)
+                self.assertIn("system_add_maven.sh", pkr)
+                self.assertIn("system_add_docker.sh", pkr)
+                self.assertIn("common-docker.yaml", goss)
+                self.assertIn("docker-ce:", goss)
+                self.assertIn("Apache Maven 3.10.0", goss)
                 if target.startswith("rocky10"):
-                    self.assertNotIn("system_add_docker.sh", pkr)
-                    self.assertNotIn("common-docker.yaml", goss)
+                    self.assertIn("system_add_rocky10_docker_kernel.sh", pkr)
+                    self.assertIn("expect_disconnect", pkr)
                 else:
-                    self.assertIn("system_add_docker.sh", pkr)
-                    self.assertIn("common-docker.yaml", goss)
-                    self.assertIn("docker-ce:", goss)
+                    self.assertNotIn("system_add_rocky10_docker_kernel.sh", pkr)
 
     def test_debian_docker_install_skips_the_removed_trixie_package(self) -> None:
         script = (
