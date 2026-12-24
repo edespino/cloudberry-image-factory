@@ -5,7 +5,8 @@
 #
 # Included by: run `grep -rl common-docker.yaml ../..` for the current list
 #
-# Note: rocky10 does not include this file (Docker not yet supported)
+# Included by the Cloudberry Rocky 10 images after the kernel-modules-extra
+# reboot. Rocky 10 does not load xt_addrtype or br_netfilter from the base kernel.
 #
 # Tests for:
 # - Docker service enabled state

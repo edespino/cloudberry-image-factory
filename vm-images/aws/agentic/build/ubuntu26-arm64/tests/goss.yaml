@@ -63,6 +63,8 @@ package:
   docker-ce-cli: {installed: true}
   containerd.io: {installed: true}
 
+  openjdk-21-jdk: {installed: true}
+
 # NOTE: No `service: sshd` / `port: tcp:22` blocks here: Ubuntu 24.04 uses
 # systemd socket activation for OpenSSH (ssh.socket listens on a dual-stack
 # IPv6 socket and ssh.service is triggered on demand), which breaks the
@@ -464,6 +466,15 @@ command:
   "ss -lnt | grep -E ':22\\s'":
     exit-status: 0
     timeout: 5000
+
+  "java -version":
+    exit-status: 0
+    stderr: ["openjdk version \"21"]
+    timeout: 5000
+  "/usr/local/bin/mvn --version":
+    exit-status: 0
+    stdout: ["Apache Maven 3.10.0"]
+    timeout: 10000
 
   # Ubuntu-specific locale check
   "locale":

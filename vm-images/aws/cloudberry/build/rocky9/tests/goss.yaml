@@ -177,10 +177,10 @@ command:
     stderr: ["openjdk version"]
     timeout: 5000
 
-  # Java version check
+  # Java 21 is the default. Java 8 and 11 remain installed.
   "java -version":
     exit-status: 0
-    stderr: ["openjdk version"]
+    stderr: ["openjdk version \"21"]
     timeout: 5000
 
   # glow (markdown viewer) functionality check

@@ -9,6 +9,7 @@ gossfile:
   ../../common/tests/common-golang.yaml: {}
   ../../common/tests/common-users.yaml: {}
   ../../common/tests/common-security.yaml: {}
+  ../../common/tests/common-docker.yaml: {}
   ../../common/tests/common-motd.yaml: {}
 
 # System packages verification
@@ -45,6 +46,10 @@ package:
   lsof: {installed: true}
   meson: {installed: true}
   ninja-build: {installed: true}
+
+  docker-ce: {installed: true}
+  docker-ce-cli: {installed: true}
+  containerd.io: {installed: true}
 
 # System services verification
 service:
@@ -143,7 +148,17 @@ file:
 command:
   "java -version":
     exit-status: 0
-    stderr: ["openjdk version"]
+    stderr: ["openjdk version \"21"]
+    timeout: 5000
+  "/usr/local/bin/mvn --version":
+    exit-status: 0
+    stdout: ["Apache Maven 3.10.0"]
+    timeout: 10000
+  "modprobe xt_addrtype":
+    exit-status: 0
+    timeout: 5000
+  "modprobe br_netfilter":
+    exit-status: 0
     timeout: 5000
   "/usr/bin/meson --version":
     exit-status: 0

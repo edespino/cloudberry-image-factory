@@ -102,6 +102,14 @@ build {
     script = "scripts/system_add_synxdb_cloud_dependencies.sh"
   }
 
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_config_java21_home.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_maven.sh"
+  }
+
   # Configure en_US.UTF-8 system locale (DEB platforms only)
   provisioner "shell" {
     script = "scripts/system_set_default_locale.sh"

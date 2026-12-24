@@ -156,8 +156,14 @@ build {
     script = "../../../../common/scripts/system_add_cbdb_xerces_c_build_dependency.sh"
   }
 
+  # OpenJDK 21 is the default. Java 8 and 11 stay installed.
+  # Do not use system_config_java_home.sh: it selects Java 8.
   provisioner "shell" {
-    script = "../../../../common/scripts/system_config_java_home.sh"
+    script = "../../../../common/scripts/system_config_java21_home.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_maven.sh"
   }
 
   provisioner "shell" {

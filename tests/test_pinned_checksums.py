@@ -398,7 +398,10 @@ class PinnedChecksumTests(unittest.TestCase):
         self.assertIsNotNone(version)
         assert version is not None
         by_label = {pin.label: pin for pin in pins}
-        self.assertEqual(set(by_label), {"VIMRC_SHA256", "TMUX_SHA256", "GO_SHA256"})
+        self.assertEqual(
+            set(by_label),
+            {"VIMRC_SHA256", "TMUX_SHA256", "GO_SHA256", "MAVEN_SHA512"},
+        )
         self.assertEqual(by_label["VIMRC_SHA256"].expected, VIMRC_SHA)
         self.assertEqual(by_label["VIMRC_SHA256"].url, VIMRC_URL)
         self.assertEqual(by_label["TMUX_SHA256"].expected, TMUX_SHA)
@@ -409,7 +412,8 @@ class PinnedChecksumTests(unittest.TestCase):
             f"https://go.dev/dl/{version.group(1)}.linux-amd64.tar.gz",
         )
         self.assertNotIn(GO_ARM64, {pin.expected for pin in pins})
-        self.assertNotIn(MAVEN_URL, {pin.url for pin in pins})
+        self.assertEqual(by_label["MAVEN_SHA512"].expected, MAVEN_SHA)
+        self.assertEqual(by_label["MAVEN_SHA512"].url, MAVEN_URL)
         self.assertTrue(
             by_label["TMUX_SHA256"].script.endswith(
                 "vm-images/common/scripts/dbadmin_configure_environment.sh"
@@ -432,6 +436,9 @@ class PinnedChecksumTests(unittest.TestCase):
             f"https://go.dev/dl/{version.group(1)}.linux-arm64.tar.gz",
         )
         self.assertNotIn(GO_AMD64, {pin.expected for pin in pins})
+        maven = next(pin for pin in pins if pin.label == "MAVEN_SHA512")
+        self.assertEqual(maven.expected, MAVEN_SHA)
+        self.assertEqual(maven.url, MAVEN_URL)
 
     def test_cloudberry_rocky9_includes_maven_and_x86_go(self) -> None:
         pins = CHECK.collect_pins(

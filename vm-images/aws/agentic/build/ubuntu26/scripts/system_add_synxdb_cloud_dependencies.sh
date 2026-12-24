@@ -19,6 +19,7 @@ sudo apt-get install -y \
      curl \
      git \
      patch \
+     openjdk-21-jdk \
      gnupg \
      jq \
      make \

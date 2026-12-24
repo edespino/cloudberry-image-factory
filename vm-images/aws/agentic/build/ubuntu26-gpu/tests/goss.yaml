@@ -66,6 +66,8 @@ package:
   docker-ce-cli: {installed: true}
   containerd.io: {installed: true}
 
+  openjdk-21-jdk: {installed: true}
+
   # GPU layer: NVIDIA server driver stack. The branch must match
   # NVIDIA_BRANCH in main.pkr.hcl / scripts/system_add_nvidia_driver.sh.
   linux-modules-nvidia-580-server-aws: {installed: true}
@@ -520,6 +522,15 @@ command:
   "ss -lnt | grep -E ':22\\s'":
     exit-status: 0
     timeout: 5000
+
+  "java -version":
+    exit-status: 0
+    stderr: ["openjdk version \"21"]
+    timeout: 5000
+  "/usr/local/bin/mvn --version":
+    exit-status: 0
+    stdout: ["Apache Maven 3.10.0"]
+    timeout: 10000
 
   # Ubuntu-specific locale check
   "locale":
