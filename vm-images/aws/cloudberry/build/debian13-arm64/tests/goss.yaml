@@ -3,6 +3,7 @@
 
 gossfile:
   ../../common/tests/common-golang.yaml: {}
+  ../../common/tests/common-rust.yaml: {}
   ../../common/tests/common-users.yaml: {}
   ../../common/tests/common-security.yaml: {}
   ../../common/tests/common-docker.yaml: {}

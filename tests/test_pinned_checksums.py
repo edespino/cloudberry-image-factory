@@ -48,6 +48,24 @@ MAVEN_URL = (
     "https://archive.apache.org/dist/maven/maven-3/3.10.0/binaries/"
     "apache-maven-3.10.0-bin.tar.gz"
 )
+RUST_VERSION = "1.101.0"
+RUSTC_AMD64 = "e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed"
+RUSTC_ARM64 = "accc191a7172350b5e14938f3469e56eabd61be07633546dbd7d8191d226a16a"
+CARGO_AMD64 = "3e345d27736d3fd84da125f6d9023c493bceaa3a8a6d5007cb3988a28fbca20e"
+RUST_STD_AMD64 = "6114df92459b012144a6cdefd7779549344a115cb145d55541a51cba7719b3b4"
+RUSTFMT_AMD64 = "e7e9e6336f64abfb6931ebf86fe53f0f5a335d9f839b7e0f8e0a50ad2ea98e05"
+CLIPPY_AMD64 = "f5c4516c2e69d95a10ee2103d723470654b9b8ab17c499827736df52299ea40f"
+REVIEW_PINS = {
+    "VIMRC_SHA256",
+    "TMUX_SHA256",
+    "GO_SHA256",
+    "MAVEN_SHA512",
+    "RUSTC_SHA256",
+    "CARGO_SHA256",
+    "RUST_STD_SHA256",
+    "RUSTFMT_SHA256",
+    "CLIPPY_SHA256",
+}
 
 GO_SCRIPT = """GO_VERSION="go1.2.3"
 case "$(uname -m)" in
@@ -398,10 +416,7 @@ class PinnedChecksumTests(unittest.TestCase):
         self.assertIsNotNone(version)
         assert version is not None
         by_label = {pin.label: pin for pin in pins}
-        self.assertEqual(
-            set(by_label),
-            {"VIMRC_SHA256", "TMUX_SHA256", "GO_SHA256", "MAVEN_SHA512"},
-        )
+        self.assertEqual(set(by_label), REVIEW_PINS)
         self.assertEqual(by_label["VIMRC_SHA256"].expected, VIMRC_SHA)
         self.assertEqual(by_label["VIMRC_SHA256"].url, VIMRC_URL)
         self.assertEqual(by_label["TMUX_SHA256"].expected, TMUX_SHA)
@@ -414,6 +429,17 @@ class PinnedChecksumTests(unittest.TestCase):
         self.assertNotIn(GO_ARM64, {pin.expected for pin in pins})
         self.assertEqual(by_label["MAVEN_SHA512"].expected, MAVEN_SHA)
         self.assertEqual(by_label["MAVEN_SHA512"].url, MAVEN_URL)
+        self.assertEqual(by_label["RUSTC_SHA256"].expected, RUSTC_AMD64)
+        self.assertEqual(
+            by_label["RUSTC_SHA256"].url,
+            "https://static.rust-lang.org/dist/"
+            f"rustc-{RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz",
+        )
+        self.assertEqual(by_label["CARGO_SHA256"].expected, CARGO_AMD64)
+        self.assertEqual(by_label["RUST_STD_SHA256"].expected, RUST_STD_AMD64)
+        self.assertEqual(by_label["RUSTFMT_SHA256"].expected, RUSTFMT_AMD64)
+        self.assertEqual(by_label["CLIPPY_SHA256"].expected, CLIPPY_AMD64)
+        self.assertNotIn(RUSTC_ARM64, {pin.expected for pin in pins})
         self.assertTrue(
             by_label["TMUX_SHA256"].script.endswith(
                 "vm-images/common/scripts/dbadmin_configure_environment.sh"
@@ -439,16 +465,21 @@ class PinnedChecksumTests(unittest.TestCase):
         maven = next(pin for pin in pins if pin.label == "MAVEN_SHA512")
         self.assertEqual(maven.expected, MAVEN_SHA)
         self.assertEqual(maven.url, MAVEN_URL)
+        rustc = next(pin for pin in pins if pin.label == "RUSTC_SHA256")
+        self.assertEqual(rustc.expected, RUSTC_ARM64)
+        self.assertEqual(
+            rustc.url,
+            "https://static.rust-lang.org/dist/"
+            f"rustc-{RUST_VERSION}-aarch64-unknown-linux-gnu.tar.xz",
+        )
+        self.assertNotIn(RUSTC_AMD64, {pin.expected for pin in pins})
 
     def test_cloudberry_rocky9_includes_maven_and_x86_go(self) -> None:
         pins = CHECK.collect_pins(
             REPOSITORY / "vm-images/aws/cloudberry/build/rocky9/main.pkr.hcl"
         )
         by_label = {pin.label: pin for pin in pins}
-        self.assertEqual(
-            set(by_label),
-            {"VIMRC_SHA256", "TMUX_SHA256", "GO_SHA256", "MAVEN_SHA512"},
-        )
+        self.assertEqual(set(by_label), REVIEW_PINS)
         self.assertEqual(by_label["MAVEN_SHA512"].algo, "sha512")
         self.assertEqual(by_label["MAVEN_SHA512"].expected, MAVEN_SHA)
         self.assertEqual(by_label["MAVEN_SHA512"].url, MAVEN_URL)

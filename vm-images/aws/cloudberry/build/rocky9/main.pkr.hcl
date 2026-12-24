@@ -152,6 +152,11 @@ build {
     script = "../../../../common/scripts/system_add_golang.sh"
   }
 
+  # Rust 1.101.0: rustc, cargo, rustfmt, and clippy.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_rust.sh"
+  }
+
   provisioner "shell" {
     script = "../../../../common/scripts/system_add_cbdb_xerces_c_build_dependency.sh"
   }
