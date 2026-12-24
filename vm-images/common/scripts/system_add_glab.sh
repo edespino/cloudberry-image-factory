@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Install GitLab CLI (glab) 1.140.0 from the official GitLab release.
+# Install GitLab CLI (glab) 1.141.0 from the official GitLab release.
 # The Ubuntu archive package is older. Do not install that package.
 # One script serves both architectures: the deb name follows dpkg.
 # checksums.txt is downloaded at install time and is not a stored pin.
@@ -9,7 +9,7 @@ set -euo pipefail
 
 echo "Executing system_add_glab.sh..."
 
-GLAB_VERSION="1.140.0"
+GLAB_VERSION="1.141.0"
 case "$(dpkg --print-architecture)" in
   amd64)
     DEB="glab_${GLAB_VERSION}_linux_amd64.deb"

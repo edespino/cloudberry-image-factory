@@ -1,16 +1,16 @@
 #!/bin/bash
 
-# Install age (modern file encryption) — official static binary
+# Install age (file encryption), the official static binary.
 # Source: https://github.com/FiloSottile/age
-# Pinned to v1.3.1. Installs age + age-keygen to /usr/local/bin.
-# (age releases ship only per-file sigstore .proof bundles, no checksums.txt,
-#  so no simple sha256 verification is performed here.)
+# Pinned to v1.4.0. Installs age and age-keygen to /usr/local/bin.
+# age releases ship per-file sigstore proof bundles and no checksums.txt,
+# so this script does not verify a stored sha256.
 
 set -euo pipefail
 
 echo "Executing system_add_age.sh..."
 
-AGE_VERSION="v1.3.1"
+AGE_VERSION="v1.4.0"
 
 # Detect architecture (age uses amd64/arm64)
 case "$(uname -m)" in

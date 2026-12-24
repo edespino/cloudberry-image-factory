@@ -199,7 +199,7 @@ class RepositoryPolicyTests(unittest.TestCase):
                 self.assertIn("system_add_docker.sh", pkr)
                 self.assertIn("common-docker.yaml", goss)
                 self.assertIn("docker-ce:", goss)
-                self.assertIn("Apache Maven 3.10.0", goss)
+                self.assertIn("Apache Maven 3.10.3", goss)
                 if target.startswith("rocky10"):
                     self.assertIn("system_add_rocky10_docker_kernel.sh", pkr)
                     self.assertIn("expect_disconnect", pkr)

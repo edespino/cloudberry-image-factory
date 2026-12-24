@@ -122,7 +122,7 @@ sudo dnf install -y -d0 --enablerepo=epel \
      docbook-style-xsl \
      libxslt
 
-# Apache Maven 3.10.0 is installed by system_add_maven.sh. The distro
+# Apache Maven 3.10.3 is installed by system_add_maven.sh. The distro
 # maven package stays installed for the package test.
 
 #Cleanup

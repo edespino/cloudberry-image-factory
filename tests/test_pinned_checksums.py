@@ -31,8 +31,8 @@ HEX64_A = "a" * 64
 HEX64_B = "b" * 64
 HEX64_C = "c" * 64
 
-GO_AMD64 = "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
-GO_ARM64 = "3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"
+GO_AMD64 = "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
+GO_ARM64 = "6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
 VIMRC_SHA = "86e6aa922456180f9e154aa49813ac0b5c749f33041e895a2a0f1d3c9ef93a49"
 TMUX_SHA = "b3a524263897f9a023f50f4c4de86c47539ca424581b998e9ec7d355c0f463fd"
 VIMRC_URL = (
@@ -41,12 +41,12 @@ VIMRC_URL = (
 )
 TMUX_URL = "https://raw.githubusercontent.com/tony/tmux-config/master/.tmux.conf"
 MAVEN_SHA = (
-    "908b1501bfb420bf7c8affb855534a9c407fd6099367bfb9f2f2dcb8e9799102"
-    "bffb84518cde74c679bd76870247c6528683abdd620581bffa90f95d92d175aa"
+    "7d3df2acfb4fd2a6e0e2bd19509e336484cc7c205e6c26bdba4cf5656a6513ee"
+    "64d97e8de0350eb484b8e905c9b4b0058b9a14086293fed788599b593a3c16ff"
 )
 MAVEN_URL = (
-    "https://archive.apache.org/dist/maven/maven-3/3.10.0/binaries/"
-    "apache-maven-3.10.0-bin.tar.gz"
+    "https://archive.apache.org/dist/maven/maven-3/3.10.3/binaries/"
+    "apache-maven-3.10.3-bin.tar.gz"
 )
 RUST_VERSION = "1.101.0"
 RUSTC_AMD64 = "e4b015cbd2cc8abd44ab79e97f813e9f6053069ef1cb3093829d2f25e1a6baed"
