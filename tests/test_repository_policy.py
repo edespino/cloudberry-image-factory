@@ -1000,6 +1000,23 @@ class RepositoryPolicyTests(unittest.TestCase):
                 )
                 self.assertNotIn("amazon v1.8.2", content)
 
+    def test_ubuntu26_root_is_32_gib_so_rust_fits_beside_swap(self) -> None:
+        def volume_size(relative: str) -> int:
+            content = (REPOSITORY / relative).read_text()
+            match = re.search(r"volume_size\s*=\s*(\d+)", content)
+            self.assertIsNotNone(match)
+            return int(match.group(1))
+
+        ubuntu = volume_size("vm-images/aws/agentic/build/ubuntu26/main.pkr.hcl")
+        arm = volume_size("vm-images/aws/agentic/build/ubuntu26-arm64/main.pkr.hcl")
+        gpu = volume_size("vm-images/aws/agentic/build/ubuntu26-gpu/main.pkr.hcl")
+        self.assertEqual(ubuntu, 32)
+        self.assertEqual(arm, 32)
+        self.assertGreaterEqual(gpu, ubuntu)
+        goss = (REPOSITORY / "vm-images/common/tests/common-rust.yaml").read_text()
+        self.assertIn('stdout: ["rustfmt 1.12.0"]', goss)
+        self.assertNotIn("rustfmt 1.101.0", goss)
+
     def test_metadata_helper_documents_not_publicly_shared_policy(self) -> None:
         helper = (
             REPOSITORY

@@ -82,9 +82,10 @@ source "amazon-ebs" "base-build-image" {
   # Omit ami_description: it would call denied ModifyImageAttribute.
   ami_name = format("%s-packer-%s-%s", var.family, var.os_name, formatdate("YYYYMMDD-HHmmss", timestamp()))
 
+  # 32 GiB: the 8 GiB swap file plus the agentic toolchain and Rust fills 24.
   launch_block_device_mappings {
     device_name           = "/dev/sda1"
-    volume_size           = 24
+    volume_size           = 32
     volume_type           = "gp2"
     delete_on_termination = true
   }
