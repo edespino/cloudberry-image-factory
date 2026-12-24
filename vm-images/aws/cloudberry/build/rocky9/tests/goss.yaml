@@ -207,7 +207,7 @@ command:
   # Apache Maven release, ahead of the distro package on PATH.
   "/usr/local/bin/mvn --version":
     exit-status: 0
-    stdout: ["Apache Maven 3.10.0"]
+    stdout: ["Apache Maven 3.10.3"]
     timeout: 10000
 
   # Starship functionality check

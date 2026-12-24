@@ -41,7 +41,7 @@ package:
   time: {installed: true}
   tree: {installed: true}
 
-  # OpenVPN and GitLab CLI (official glab 1.140.0 package)
+  # OpenVPN and GitLab CLI (official glab 1.141.0 package)
   openvpn: {installed: true}
   glab: {installed: true}
 
@@ -484,7 +484,7 @@ command:
     timeout: 5000
   "/usr/local/bin/mvn --version":
     exit-status: 0
-    stdout: ["Apache Maven 3.10.0"]
+    stdout: ["Apache Maven 3.10.3"]
     timeout: 10000
 
   # Ubuntu-specific locale check
@@ -800,7 +800,7 @@ command:
   # GitLab CLI must be the release build, not the archive package
   "/usr/bin/glab version":
     exit-status: 0
-    stdout: ["1.140.0"]
+    stdout: ["1.141.0"]
     timeout: 10000
 
   # vpnctl on a non-login PATH (/usr/local/bin, not ~/.local/bin)

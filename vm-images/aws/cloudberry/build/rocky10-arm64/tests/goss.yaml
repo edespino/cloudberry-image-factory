@@ -153,7 +153,7 @@ command:
     timeout: 5000
   "/usr/local/bin/mvn --version":
     exit-status: 0
-    stdout: ["Apache Maven 3.10.0"]
+    stdout: ["Apache Maven 3.10.3"]
     timeout: 10000
   "modprobe xt_addrtype":
     exit-status: 0

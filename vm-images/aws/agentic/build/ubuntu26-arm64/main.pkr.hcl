@@ -286,7 +286,7 @@ build {
     script = "../../../../common/scripts/system_add_1password_cli.sh"
   }
 
-  # OpenVPN, GitLab glab 1.140.0, and vpnctl.
+  # OpenVPN, GitLab glab 1.141.0, and vpnctl.
   # glab's deb name is chosen from dpkg architecture inside system_add_glab.sh.
   # Vault pointer, account file, and GitLab host key are host files, not part of this image.
   provisioner "shell" {

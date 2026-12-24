@@ -1,14 +1,14 @@
 #!/bin/bash
 
-# Install sops (secrets management) — official static binary
+# Install sops (secrets management), the official static binary.
 # Source: https://github.com/getsops/sops
-# Pinned to v3.13.1. Verifies against the published checksums.txt.
+# Pinned to v3.13.3. Verifies against the published checksums.txt.
 
 set -euo pipefail
 
 echo "Executing system_add_sops.sh..."
 
-SOPS_VERSION="v3.13.1"
+SOPS_VERSION="v3.13.3"
 
 # Detect architecture (sops uses amd64/arm64)
 case "$(uname -m)" in

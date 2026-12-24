@@ -11,15 +11,15 @@ echo "Executing system_add_golang.sh..."
 
 # Official GO Download page - https://go.dev/dl/
 # Hardcoded Go version and per-architecture SHA256 checksums
-GO_VERSION="go1.26.10"
+GO_VERSION="go1.27.5"
 case "$(uname -m)" in
   x86_64)
     GO_ARCH="amd64"
-    GO_SHA256="ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
+    GO_SHA256="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
     ;;
   aarch64|arm64)
     GO_ARCH="arm64"
-    GO_SHA256="3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"
+    GO_SHA256="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb"
     ;;
   *)
     echo "ERROR: Unsupported architecture: $(uname -m)"; exit 1
