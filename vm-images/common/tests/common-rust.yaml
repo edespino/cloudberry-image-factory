@@ -1,0 +1,43 @@
+---
+# Rust 1.101.0 from system_add_rust.sh.
+# rustc, cargo, rustfmt, and clippy. Docs are not installed.
+# The GPU goss file includes this too: the harness ships only that file,
+# and the GPU image inherits the toolchain from Ubuntu 26.
+
+file:
+  /opt/rust/bin/rustc:
+    exists: true
+    filetype: file
+  /opt/rust/bin/cargo:
+    exists: true
+    filetype: file
+  /opt/rust/bin/rustfmt:
+    exists: true
+    filetype: file
+  /opt/rust/bin/clippy-driver:
+    exists: true
+    filetype: file
+  /etc/profile.d/rust.sh:
+    exists: true
+    mode: "0644"
+    filetype: file
+    contents:
+      - "/opt/rust/bin"
+
+command:
+  "/opt/rust/bin/rustc --version":
+    exit-status: 0
+    stdout: ["rustc 1.101.0"]
+    timeout: 10000
+  "/opt/rust/bin/cargo --version":
+    exit-status: 0
+    stdout: ["cargo 1.101.0"]
+    timeout: 10000
+  "/opt/rust/bin/rustfmt --version":
+    exit-status: 0
+    stdout: ["rustfmt 1.101.0"]
+    timeout: 10000
+  "/opt/rust/bin/clippy-driver --version":
+    exit-status: 0
+    stdout: ["0.1.101"]
+    timeout: 10000
