@@ -286,6 +286,7 @@ class PackerTemplateSecurityTests(unittest.TestCase):
             "rocky": "rocky",
             "al2023": "ec2-user",
             "debian": "admin",
+            "arch": "arch",
         }
         for goss in sorted(REPOSITORY.glob("vm-images/aws/*/build/*/tests/goss.yaml")):
             os_name = goss.parents[1].name

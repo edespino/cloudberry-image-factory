@@ -1,0 +1,59 @@
+---
+# Bootable Arch Linux ARM base. No compile toolchain and no Docker.
+# ID=archarm is the value shipped by the Arch Linux ARM generic tarball.
+
+user:
+  arch:
+    exists: true
+    home: /home/arch
+    shell: /bin/bash
+  alarm:
+    exists: false
+
+service:
+  sshd:
+    enabled: true
+    running: true
+  amazon-ssm-agent:
+    enabled: true
+    running: true
+  systemd-networkd:
+    enabled: true
+    running: true
+
+file:
+  /home/arch/.ssh/id_ed25519:
+    exists: false
+  /sys/firmware/efi:
+    exists: true
+    filetype: directory
+
+command:
+  "awk -F= '$1==\"ID\" {print $2}' /etc/os-release":
+    exit-status: 0
+    stdout: ["archarm"]
+    timeout: 5000
+  "uname -m":
+    exit-status: 0
+    stdout: ["aarch64"]
+    timeout: 5000
+  "modinfo ena":
+    exit-status: 0
+    timeout: 5000
+  "modinfo nvme":
+    exit-status: 0
+    timeout: 5000
+  "command -v cloud-init":
+    exit-status: 0
+    timeout: 5000
+  "command -v growpart":
+    exit-status: 0
+    timeout: 5000
+  "passwd -S root":
+    exit-status: 0
+    stdout: ["root L"]
+    timeout: 5000
+  "passwd -S arch":
+    exit-status: 0
+    stdout: ["arch L"]
+    timeout: 5000

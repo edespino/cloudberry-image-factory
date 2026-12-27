@@ -1,0 +1,341 @@
+#!/bin/bash
+#
+# Runs as root on the Amazon Linux helper launched by arch-seed.sh.
+# Builds one bootable Arch root on the blank volume named by SEED_VOLUME_ID.
+# x86_64 uses the official Arch bootstrap. aarch64 uses the Arch Linux ARM
+# generic tarball. Official Arch does not publish aarch64 packages.
+#
+set -eu
+
+: "${SEED_ARCH:?}"
+: "${SEED_VOLUME_ID:?}"
+
+log() {
+  printf '%s\n' "$*" >> /tmp/arch-seed.log
+}
+
+# Release signing key published on https://archlinux.org/download/
+# (short id 0x54449A5C). No mailbox address is stored here.
+ARCH_RELEASE_FINGERPRINT=3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C
+# Package signing key published on https://archlinuxarm.org/about/downloads
+ALARM_FINGERPRINT=68B3537F39A313B3E574D06777193F152BDBE6A6
+
+case "${SEED_ARCH}" in
+  x86_64|aarch64) ;;
+  *)
+    log "unsupported SEED_ARCH ${SEED_ARCH}"
+    exit 2
+    ;;
+esac
+
+log "installing helper tools"
+dnf install -y gnupg2 zstd parted e2fsprogs dosfstools cpio rpm file gzip
+if [ "${SEED_ARCH}" = "aarch64" ]; then
+  dnf install -y bsdtar || dnf install -y libarchive
+  command -v bsdtar >/dev/null
+fi
+
+want=$(printf '%s' "${SEED_VOLUME_ID}" | tr -d '-')
+disk=""
+i=0
+while [ "${i}" -lt 30 ]; do
+  for sys in /sys/block/nvme*n1; do
+    [ -e "${sys}/device/serial" ] || continue
+    serial=$(tr -d ' \n' < "${sys}/device/serial")
+    if [ "${serial}" = "${want}" ]; then
+      disk="/dev/$(basename "${sys}")"
+      break
+    fi
+  done
+  [ -n "${disk}" ] && break
+  i=$((i + 1))
+  sleep 2
+done
+if [ -z "${disk}" ]; then
+  log "volume ${SEED_VOLUME_ID} (serial ${want}) not found"
+  lsblk >> /tmp/arch-seed.log 2>&1 || true
+  exit 1
+fi
+log "seed disk ${disk}"
+
+parted -s "${disk}" mklabel gpt
+parted -s "${disk}" mkpart ESP fat32 1MiB 513MiB
+parted -s "${disk}" set 1 esp on
+parted -s "${disk}" mkpart root ext4 513MiB 100%
+partprobe "${disk}" || true
+esp_dev="${disk}p1"
+root_dev="${disk}p2"
+i=0
+while [ "${i}" -lt 30 ]; do
+  if [ -b "${esp_dev}" ] && [ -b "${root_dev}" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+[ -b "${esp_dev}" ] && [ -b "${root_dev}" ]
+mkfs.vfat -F 32 -n ESP "${esp_dev}"
+mkfs.ext4 -F -L root "${root_dev}"
+
+root_mnt=/mnt/arch-seed
+mkdir -p "${root_mnt}"
+mount "${root_dev}" "${root_mnt}"
+mkdir -p "${root_mnt}/boot"
+mount "${esp_dev}" "${root_mnt}/boot"
+root_uuid=$(blkid -s UUID -o value "${root_dev}")
+esp_uuid=$(blkid -s UUID -o value "${esp_dev}")
+[ -n "${root_uuid}" ] && [ -n "${esp_uuid}" ]
+
+recv_key() {
+  fingerprint=$1
+  install -d -m 0700 /root/.gnupg
+  gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "${fingerprint}"
+  fpr=$(gpg --batch --with-colons --fingerprint "${fingerprint}" | awk -F: '$1 == "fpr" { print $10; exit }')
+  if [ "${fpr}" != "${fingerprint}" ]; then
+    log "fingerprint mismatch for ${fingerprint}: got ${fpr:-empty}"
+    exit 1
+  fi
+}
+
+install_x86() {
+  local index dated base bootstrap
+  log "downloading official Arch bootstrap"
+  index=$(curl -fsSL "https://geo.mirror.pkgbuild.com/iso/latest/")
+  dated=$(printf '%s\n' "${index}" | grep -o 'archlinux-bootstrap-20[0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-x86_64\.tar\.zst' | head -n 1)
+  if [ -z "${dated}" ]; then
+    log "dated bootstrap name missing from the mirror index"
+    exit 1
+  fi
+  base="https://geo.mirror.pkgbuild.com/iso/latest"
+  curl -fsSL -o /tmp/bootstrap.tar.zst "${base}/${dated}"
+  curl -fsSL -o /tmp/bootstrap.tar.zst.sig "${base}/${dated}.sig"
+  recv_key "${ARCH_RELEASE_FINGERPRINT}"
+  gpg --batch --verify /tmp/bootstrap.tar.zst.sig /tmp/bootstrap.tar.zst
+  BOOTSTRAP_NAME="${dated}"
+  mkdir -p /tmp/bootstrap
+  tar -C /tmp/bootstrap -xaf /tmp/bootstrap.tar.zst
+  bootstrap=/tmp/bootstrap/root.x86_64
+  [ -d "${bootstrap}" ]
+  printf '%s\n' 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "${bootstrap}/etc/pacman.d/mirrorlist"
+  cp /etc/resolv.conf "${bootstrap}/etc/resolv.conf"
+  mount --bind "${root_mnt}" "${bootstrap}/mnt"
+  mount --bind /dev "${bootstrap}/dev"
+  mount --bind /proc "${bootstrap}/proc"
+  mount --bind /sys "${bootstrap}/sys"
+  log "pacstrap"
+  chroot "${bootstrap}" /bin/bash -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm arch-install-scripts && pacstrap -K /mnt base linux mkinitcpio systemd openssh sudo cloud-init cloud-guest-utils curl ca-certificates tar kmod' >> /tmp/arch-seed.log 2>&1
+  umount "${bootstrap}/sys" || true
+  umount "${bootstrap}/proc" || true
+  umount "${bootstrap}/dev" || true
+  umount "${bootstrap}/mnt"
+  printf '%s\n' 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "${root_mnt}/etc/pacman.d/mirrorlist"
+  linux_path=/vmlinuz-linux
+  initrd_path=/initramfs-linux.img
+  [ -f "${root_mnt}/boot/vmlinuz-linux" ]
+  [ -f "${root_mnt}/boot/initramfs-linux.img" ]
+  efi_name=BOOTX64.EFI
+}
+
+install_arm() {
+  local sha name
+  log "downloading Arch Linux ARM generic tarball"
+  name=ArchLinuxARM-aarch64-latest.tar.gz
+  if ! curl -fsSL -o /tmp/alarm.tar.gz "https://os.archlinuxarm.org/os/${name}"; then
+    curl -fsSL -o /tmp/alarm.tar.gz "http://os.archlinuxarm.org/os/${name}"
+  fi
+  if ! curl -fsSL -o /tmp/alarm.tar.gz.sig "https://os.archlinuxarm.org/os/${name}.sig"; then
+    curl -fsSL -o /tmp/alarm.tar.gz.sig "http://os.archlinuxarm.org/os/${name}.sig"
+  fi
+  recv_key "${ALARM_FINGERPRINT}"
+  gpg --batch --verify /tmp/alarm.tar.gz.sig /tmp/alarm.tar.gz
+  sha=$(sha256sum /tmp/alarm.tar.gz | awk '{ print $1 }')
+  BOOTSTRAP_NAME="${name}@${sha:0:16}"
+  log "extracting ${BOOTSTRAP_NAME}"
+  bsdtar -xpf /tmp/alarm.tar.gz -C "${root_mnt}"
+  cp /etc/resolv.conf "${root_mnt}/etc/resolv.conf"
+  mount_target
+  log "pacman-key and cloud packages"
+  chroot "${root_mnt}" /bin/bash -c 'pacman-key --init && pacman-key --populate archlinuxarm && pacman -Sy --noconfirm --needed cloud-init cloud-guest-utils' >> /tmp/arch-seed.log 2>&1
+  if chroot "${root_mnt}" id alarm >/dev/null 2>&1; then
+    chroot "${root_mnt}" userdel -r alarm
+  fi
+  if grep -q '^alarm:' "${root_mnt}/etc/shadow"; then
+    log "alarm account still present"
+    exit 1
+  fi
+  rm -rf "${root_mnt}/home/alarm"
+  linux_path=""
+  initrd_path=""
+  for path in $(chroot "${root_mnt}" pacman -Ql linux-aarch64 | awk '{ print $2 }'); do
+    base=$(basename "${path}")
+    case "${base}" in
+      vmlinuz*) linux_path="/${base}" ;;
+      initramfs*|initrd*) initrd_path="/${base}" ;;
+    esac
+  done
+  if [ -z "${linux_path}" ]; then
+    for path in $(chroot "${root_mnt}" pacman -Ql linux-aarch64 | awk '{ print $2 }'); do
+      base=$(basename "${path}")
+      case "${base}" in
+        Image|Image.gz) linux_path="/${base}" ;;
+      esac
+    done
+  fi
+  if [ -z "${linux_path}" ] || [ -z "${initrd_path}" ]; then
+    log "linux-aarch64 boot files not found (${linux_path:-none} ${initrd_path:-none})"
+    exit 1
+  fi
+  [ -f "${root_mnt}/boot/${linux_path#/}" ]
+  [ -f "${root_mnt}/boot/${initrd_path#/}" ]
+  efi_name=BOOTAA64.EFI
+}
+
+mount_target() {
+  mountpoint -q "${root_mnt}/dev" || mount --bind /dev "${root_mnt}/dev"
+  mountpoint -q "${root_mnt}/proc" || mount --bind /proc "${root_mnt}/proc"
+  mountpoint -q "${root_mnt}/sys" || mount --bind /sys "${root_mnt}/sys"
+}
+
+enable_unit() {
+  unit=$1
+  rel=""
+  for candidate in \
+    "${root_mnt}/usr/lib/systemd/system/${unit}" \
+    "${root_mnt}/lib/systemd/system/${unit}" \
+    "${root_mnt}/etc/systemd/system/${unit}"
+  do
+    if [ -e "${candidate}" ]; then
+      rel=${candidate#"${root_mnt}"}
+      break
+    fi
+  done
+  if [ -z "${rel}" ]; then
+    log "unit ${unit} not installed"
+    exit 1
+  fi
+  mkdir -p "${root_mnt}/etc/systemd/system/multi-user.target.wants"
+  ln -sfn "${rel}" "${root_mnt}/etc/systemd/system/multi-user.target.wants/${unit}"
+}
+
+configure_common() {
+  log "configuring users, boot, cloud-init, SSM"
+  mount_target
+  chroot "${root_mnt}" useradd -m -G wheel -s /bin/bash arch
+  chroot "${root_mnt}" passwd -l arch
+  chroot "${root_mnt}" passwd -l root
+  printf '%s\n' '%wheel ALL=(ALL) NOPASSWD: ALL' > "${root_mnt}/etc/sudoers.d/00-wheel"
+  chmod 0440 "${root_mnt}/etc/sudoers.d/00-wheel"
+  mkdir -p "${root_mnt}/etc/ssh/sshd_config.d"
+  printf '%s\n' "PasswordAuthentication no" "PermitRootLogin no" > "${root_mnt}/etc/ssh/sshd_config.d/10-seed.conf"
+  mkdir -p "${root_mnt}/etc/systemd/network"
+  cat > "${root_mnt}/etc/systemd/network/20-wired.network" <<'EOF'
+[Match]
+Name=en*
+Name=eth*
+
+[Network]
+DHCP=yes
+EOF
+  mkdir -p "${root_mnt}/etc/cloud/cloud.cfg.d"
+  cat > "${root_mnt}/etc/cloud/cloud.cfg.d/00-ec2.cfg" <<'EOF'
+datasource_list: [Ec2, None]
+network:
+  config: disabled
+system_info:
+  default_user:
+    name: arch
+    groups: [wheel]
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    lock_passwd: true
+    shell: /bin/bash
+EOF
+  mkdir -p "${root_mnt}/etc/mkinitcpio.conf.d"
+  cat > "${root_mnt}/etc/mkinitcpio.conf.d/ec2.conf" <<'EOF'
+MODULES=(nvme nvme-core ena)
+HOOKS=(base systemd autodetect modconf block filesystems fsck)
+EOF
+  cat > "${root_mnt}/etc/fstab" <<EOF
+UUID=${root_uuid} / ext4 defaults 0 1
+UUID=${esp_uuid} /boot vfat defaults,umask=0077 0 2
+EOF
+  chroot "${root_mnt}" mkinitcpio -P >> /tmp/arch-seed.log 2>&1
+  chroot "${root_mnt}" bootctl --esp-path=/boot --no-variables install >> /tmp/arch-seed.log 2>&1
+  found=$(find "${root_mnt}/boot" -iname "${efi_name}" | head -n 1)
+  if [ -z "${found}" ]; then
+    log "missing ${efi_name}"
+    find "${root_mnt}/boot" >> /tmp/arch-seed.log 2>&1 || true
+    exit 1
+  fi
+  mkdir -p "${root_mnt}/boot/loader/entries"
+  cat > "${root_mnt}/boot/loader/loader.conf" <<EOF
+default arch.conf
+timeout 0
+EOF
+  cat > "${root_mnt}/boot/loader/entries/arch.conf" <<EOF
+title   Arch Linux
+linux   ${linux_path}
+initrd  ${initrd_path}
+options root=UUID=${root_uuid} rw
+EOF
+  case "${SEED_ARCH}" in
+    x86_64) rpm_url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_amd64/amazon-ssm-agent.rpm" ;;
+    aarch64) rpm_url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_arm64/amazon-ssm-agent.rpm" ;;
+  esac
+  curl -fsSL -o /tmp/amazon-ssm-agent.rpm "${rpm_url}"
+  (
+    cd "${root_mnt}" || exit 1
+    rpm2cpio /tmp/amazon-ssm-agent.rpm | cpio -idm
+    exit $((PIPESTATUS[0] || PIPESTATUS[1]))
+  )
+  kver=""
+  for modules in "${root_mnt}/usr/lib/modules"/*; do
+    [ -d "${modules}" ] || continue
+    kver=$(basename "${modules}")
+    break
+  done
+  [ -x "${root_mnt}/usr/bin/amazon-ssm-agent" ] || [ -f "${root_mnt}/usr/bin/amazon-ssm-agent" ]
+  info=$(file "${root_mnt}/usr/bin/amazon-ssm-agent")
+  case "${SEED_ARCH}" in
+    x86_64) printf '%s\n' "${info}" | grep -q 'x86-64' ;;
+    aarch64) printf '%s\n' "${info}" | grep -q 'aarch64' ;;
+  esac
+  [ -n "${kver}" ]
+  chroot "${root_mnt}" modinfo -k "${kver}" ena >/dev/null
+  chroot "${root_mnt}" modinfo -k "${kver}" nvme >/dev/null
+  enable_unit systemd-networkd.service
+  enable_unit systemd-resolved.service
+  enable_unit sshd.service
+  enable_unit amazon-ssm-agent.service
+  ln -sfn /run/systemd/resolve/stub-resolv.conf "${root_mnt}/etc/resolv.conf"
+  rm -f "${root_mnt}"/etc/ssh/ssh_host_*
+  rm -rf "${root_mnt}/home/arch/.ssh"
+  if [ -d "${root_mnt}/var/lib/amazon/ssm" ]; then
+    find "${root_mnt}/var/lib/amazon/ssm" -mindepth 1 -delete
+  fi
+  if chroot "${root_mnt}" command -v cloud-init >/dev/null 2>&1; then
+    chroot "${root_mnt}" cloud-init clean --logs >> /tmp/arch-seed.log 2>&1 || \
+      chroot "${root_mnt}" cloud-init clean >> /tmp/arch-seed.log 2>&1 || true
+  fi
+  : > "${root_mnt}/etc/machine-id"
+  log "configured ${BOOTSTRAP_NAME}"
+}
+
+umount_target() {
+  sync
+  umount "${root_mnt}/run" 2>/dev/null || true
+  umount "${root_mnt}/sys" 2>/dev/null || true
+  umount "${root_mnt}/proc" 2>/dev/null || true
+  umount "${root_mnt}/dev" 2>/dev/null || true
+  umount "${root_mnt}/boot"
+  umount "${root_mnt}"
+}
+
+if [ "${SEED_ARCH}" = "x86_64" ]; then
+  install_x86
+else
+  install_arm
+fi
+configure_common
+umount_target
+printf '%s\n' "${BOOTSTRAP_NAME}" > /tmp/bootstrap-name
+printf 'BOOTSTRAP_NAME=%s\n' "${BOOTSTRAP_NAME}"

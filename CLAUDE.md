@@ -27,7 +27,7 @@ This file provides context and guidelines for Claude AI when working on this pro
 
 ## Project Overview
 
-This is a Packer-based infrastructure project for building development-optimized, private-only Amazon Machine Images (AMIs) on AWS. It is organized by **family** — a family is a product line (`cloudberry`, `synxdb-cloud`, `agentic`, `partner-workstation`) that builds AMIs across one or more OS targets, with automated Goss testing.
+This is a Packer-based infrastructure project for building development-optimized, private-only Amazon Machine Images (AMIs) on AWS. It is organized by **family** — a family is a product line (`cloudberry`, `synxdb-cloud`, `agentic`, `partner-workstation`, `archlinux`) that builds AMIs across one or more OS targets, with automated Goss testing.
 
 **All AMI builds are started locally** and run in Synx Engineering (`260369602265`, `us-west-2`) with `AWS_PROFILE=synx-engineering`. GitHub Actions (`validate.yml`) runs only offline checks — unit tests and `packer validate` — and has no AWS access.
 
@@ -37,6 +37,8 @@ This is a Packer-based infrastructure project for building development-optimized
 vm-images/
 ├── scripts/                          # Build scripts (shared by every family)
 │   ├── packer-build-and-test.sh      # Build, test, tag PASSED or discard FAILED, cleanup
+│   ├── arch-seed.sh                  # Private Arch seed AMI (x86_64 or aarch64), from a tarball
+│   ├── arch-seed-guest.sh            # Root volume build, run on the seed helper
 │   ├── check-pinned-checksums.py     # Stored checksums for this target, before any AWS call
 │   ├── private-runtime-key.py        # Temporary SSH key handling
 │   └── validate-ami-metadata.py      # Confirms AMI is not-publicly-shared
@@ -47,7 +49,8 @@ vm-images/
     ├── cloudberry/build/{rocky9,rocky10,rocky10-arm64,debian13,debian13-arm64}/
     ├── synxdb-cloud/build/{al2023,rocky9,rocky10,ubuntu24}/
     ├── partner-workstation/build/rocky9/
-    └── agentic/build/{ubuntu26,ubuntu26-arm64,ubuntu26-gpu}/
+    ├── agentic/build/{ubuntu26,ubuntu26-arm64,ubuntu26-gpu}/
+    └── archlinux/build/{arch,arch-arm64}/
         # Each build directory contains:
         #   main.pkr.hcl   - Packer configuration
         #   scripts/       - OS-specific scripts
@@ -59,7 +62,7 @@ from the path it is run from: `vm-images/<cloud>/<family>/build/<os>`. There is
 no registry file to update when adding a target — the path *is* the
 configuration.
 
-## Current Platforms (13 targets)
+## Current Platforms (15 targets)
 
 | Family | OS Target | Package Manager | Notes |
 |--------|-----------|-----------------|-------|
@@ -76,6 +79,8 @@ configuration.
 | agentic | ubuntu26 | APT | Standalone from stock Ubuntu 26.04; AI tooling |
 | agentic | ubuntu26-arm64 | APT | arm64/Graviton sibling of ubuntu26; no dysk |
 | agentic | ubuntu26-gpu | APT | x86_64 NVIDIA L4 image chained from the ubuntu26 `-PASSED` AMI; g6.xlarge builder |
+| archlinux | arch | pacman | Bootable base from the official x86_64 bootstrap. `arch-seed.sh` first |
+| archlinux | arch-arm64 | pacman | Bootable base from the Arch Linux ARM generic tarball. `arch-seed.sh` first |
 
 Archived 2026-07-24 (recoverable from git history): al2023, centos10, debian12, ubuntu20, ubuntu22.
 Retired 2026-07-27 (recoverable from git history): al2023-synxdb-elastic, rocky8.
@@ -241,6 +246,13 @@ Before committing, verify:
 - May need `system_set_default_locale.sh`
 - Default user: `ubuntu` (Ubuntu), `admin` (Debian)
 
+### Arch Linux
+- No publisher AMI. `vm-images/scripts/arch-seed.sh` registers a private UEFI seed, then Packer uses `owners = ["self"]`.
+- The amazon-ebs builder has no boot mode argument. CreateImage keeps the boot mode of the instance launched from that seed.
+- x86_64 is official Arch. aarch64 is Arch Linux ARM (`ID=archarm`), because Arch has no official aarch64 port.
+- Default user: `arch`. The harness SSH user for `arch` and `arch-arm64` is `arch`.
+- Package manager: `pacman`. The base image does not install Docker or the compile toolchain.
+
 ## Common Errors and Solutions
 
 ### "goss: command not found"
@@ -277,7 +289,7 @@ Before committing, verify:
 2. **User environment configuration:** Must run `dbadmin_configure_environment.sh` for both users
 3. **Test framework near the end:** `system_add_goss.sh` goes after all tools are installed; only `system_add_dbadmin_ssh_keygen.sh` (where gpadmin/cbadmin exist) and then `system_prepare_image_capture.sh` run after it
 4. **Goss tests match reality:** Only test packages/tools that are actually installed by provisioners
-5. **No baked SSH keys:** the image ships no SSH key pair for any user (a policy test and goss enforce it). `gpadmin`/`cbadmin` get a per-instance Ed25519 key at first boot from `cloudberry-dbadmin-ssh-keygen.service` (`system_add_dbadmin_ssh_keygen.sh`), which writes `/var/lib/cloudberry/dbadmin-ssh-keys.ready` and leaves `authorized_keys` empty. Multi-node clusters trust each other after the launcher's `lkeyx` exchanges the public keys. A template built from our own image (`owners = ["self"]`, e.g. ubuntu26-gpu) must create that marker in `user_data` `bootcmd`, so the unit never generates keys on the builder (deleted key bytes could survive in the snapshot); a test enforces it.
+5. **No baked SSH keys:** the image ships no SSH key pair for any user (a policy test and goss enforce it). `gpadmin`/`cbadmin` get a per-instance Ed25519 key at first boot from `cloudberry-dbadmin-ssh-keygen.service` (`system_add_dbadmin_ssh_keygen.sh`), which writes `/var/lib/cloudberry/dbadmin-ssh-keys.ready` and leaves `authorized_keys` empty. Multi-node clusters trust each other after the launcher's `lkeyx` exchanges the public keys. A template built from our own image (`owners = ["self"]`, e.g. ubuntu26-gpu) must create that marker in `user_data` `bootcmd`, so the unit never generates keys on the builder (deleted key bytes could survive in the snapshot); a test enforces it. The archlinux family never installs that unit, so its templates set no user data.
 
 ## Build Process Flow
 
