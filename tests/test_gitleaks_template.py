@@ -22,6 +22,10 @@ fi
 echo "unexpected git: $*" >&2
 exit 1
 """
+FAKE_CURL = """#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_CURL_LOG"
+exit 99
+"""
 
 
 class GitleaksTemplateTests(unittest.TestCase):
@@ -95,3 +99,79 @@ class GitleaksTemplateTests(unittest.TestCase):
         self.assertIn("stock git template is incomplete", result.stdout)
         self.assertEqual(marker.read_text(), "keep\n")
         self.assertFalse(self.recorded.exists())
+
+    def test_template_only_refreshes_without_downloading(self) -> None:
+        stock = self._stock(exclude=True)
+        dest = self.root / "template"
+        gitleaks = self.bin / "gitleaks"
+        gitleaks.write_text("#!/bin/sh\nexit 0\n")
+        gitleaks.chmod(0o700)
+        curl_log = self.root / "curl.log"
+        self._executable("curl", FAKE_CURL)
+        env = self.env.copy()
+        env["GITLEAKS_TEMPLATE_ONLY"] = "1"
+        env["GITLEAKS_BIN"] = str(gitleaks)
+        env["GIT_TEMPLATE_STOCK"] = str(stock)
+        env["GIT_TEMPLATE_DEST"] = str(dest)
+        env["FAKE_CURL_LOG"] = str(curl_log)
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse(curl_log.exists())
+        self.assertEqual((dest / "description").read_text(), "Unnamed repository\n")
+        self.assertEqual((dest / "info" / "exclude").read_text(), "# exclude\n")
+        self.assertIn(
+            "gitleaks protect --staged --redact --verbose",
+            (dest / "hooks" / "pre-commit").read_text(),
+        )
+        self.assertEqual(self.recorded.read_text().strip(), str(dest))
+
+    def test_template_only_refuses_when_gitleaks_is_absent(self) -> None:
+        stock = self._stock(exclude=True)
+        dest = self.root / "template"
+        env = self.env.copy()
+        env["GITLEAKS_TEMPLATE_ONLY"] = "1"
+        env["GITLEAKS_BIN"] = str(self.root / "missing-gitleaks")
+        env["GIT_TEMPLATE_STOCK"] = str(stock)
+        env["GIT_TEMPLATE_DEST"] = str(dest)
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gitleaks is not installed", result.stdout)
+        self.assertFalse(dest.exists())
+
+    def test_full_install_reaches_the_download(self) -> None:
+        curl_log = self.root / "curl.log"
+        self._executable("curl", FAKE_CURL)
+        env = self.env.copy()
+        env["FAKE_CURL_LOG"] = str(curl_log)
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(curl_log.exists())
+        self.assertNotIn("init.templatedir", curl_log.read_text())
+
+    def test_gpu_build_refreshes_the_template_without_reinstalling(self) -> None:
+        hcl = (
+            REPOSITORY / "vm-images/aws/agentic/build/ubuntu26-gpu/main.pkr.hcl"
+        ).read_text()
+        refresh = hcl.index("GITLEAKS_TEMPLATE_ONLY=1")
+        script = hcl.rindex("system_add_gitleaks.sh", 0, refresh)
+        capture = hcl.rindex("system_prepare_image_capture.sh")
+        self.assertLess(script, refresh)
+        self.assertLess(refresh, capture)

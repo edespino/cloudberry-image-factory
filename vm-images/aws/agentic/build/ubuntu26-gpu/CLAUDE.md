@@ -23,6 +23,11 @@ Agentic Targets" described in `../ubuntu26/CLAUDE.md`:
 - Every base provisioner already ran in the source image. This template
   layers **only** the GPU stack; do not re-run `system_add_docker.sh` or any
   other base provisioner here.
+- One exception: `system_add_gitleaks.sh` with `GITLEAKS_TEMPLATE_ONLY=1`
+  recopies the distro git template and the hook. A chained ubuntu26 AMI
+  baked before that copy lacks `/etc/git-template/description` and
+  `info/exclude`, and goss requires both. The binary stays the one from
+  the base image.
 - The source only exists after an `agentic/ubuntu26` build has passed. A base
   rebuild does not rebuild this image; rebuild it deliberately afterwards.
 
@@ -42,7 +47,10 @@ Agentic Targets" described in `../ubuntu26/CLAUDE.md`:
 5. `scripts/system_verify_gpu_stack.sh` - build-time GPU smoke test
 6. `system_add_goss.sh` - already present from the base (no-op), kept so the
    template installs the test framework near the end like every target
-7. `system_prepare_image_capture.sh` - last: clears build-instance SSM agent,
+7. `system_add_gitleaks.sh` with `GITLEAKS_TEMPLATE_ONLY=1` - refreshes
+   `/etc/git-template` from the distro template and rewrites the hook.
+   Does not download gitleaks.
+8. `system_prepare_image_capture.sh` - last: clears build-instance SSM agent,
    cloud-init and machine-id state, and the gpadmin/cbadmin keygen marker
    before capture. The template's `user_data` `bootcmd` creates that marker on
    the builder, so the base's first-boot unit never generates keys here; the

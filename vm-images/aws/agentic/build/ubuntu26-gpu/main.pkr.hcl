@@ -176,6 +176,16 @@ build {
     script = "../../../../common/scripts/system_add_goss.sh"
   }
 
+  # The chained ubuntu26 AMI may predate the stock git template copy.
+  # goss requires description and info/exclude. Refresh only those files
+  # and the hook. The gitleaks binary stays the one from the base image.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_gitleaks.sh"
+    environment_vars = [
+      "GITLEAKS_TEMPLATE_ONLY=1"
+    ]
+  }
+
   # Last provisioner: clear build-instance SSM agent and cloud-init state
   # before the image is captured.
   provisioner "shell" {
