@@ -6,6 +6,30 @@
 
 set -euo pipefail
 
+install_git_template() {
+  local stock="$1"
+  local dest="$2"
+  if [[ ! -f "${stock}/info/exclude" || ! -f "${stock}/description" ]]; then
+    echo "ERROR: stock git template is incomplete: ${stock}"
+    exit 1
+  fi
+  sudo rm -rf "${dest}"
+  sudo mkdir -p "${dest}"
+  sudo cp -a "${stock}/." "${dest}/"
+  sudo tee "${dest}/hooks/pre-commit" > /dev/null <<'EOF'
+#!/bin/bash
+# Auto-installed by AMI bake. Bypass with `git commit --no-verify`
+# or remove this file from the repo's .git/hooks/.
+exec /usr/local/bin/gitleaks protect --staged --redact --verbose
+EOF
+  sudo chmod 0755 "${dest}/hooks/pre-commit"
+  sudo git config --system init.templatedir "${dest}"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 echo "Executing system_add_gitleaks.sh..."
 
 # Detect architecture (gitleaks uses x64/arm64 naming, not amd64)
@@ -36,18 +60,10 @@ tar xzf "${TMP_DIR}/${TARBALL}" -C "${TMP_DIR}"
 sudo install -m 0755 "${TMP_DIR}/gitleaks" /usr/local/bin/gitleaks
 rm -rf "${TMP_DIR}"
 
-# Create git template directory with a pre-commit hook
-sudo mkdir -p /etc/git-template/hooks
-sudo tee /etc/git-template/hooks/pre-commit > /dev/null <<'EOF'
-#!/bin/bash
-# Auto-installed by AMI bake. Bypass with `git commit --no-verify`
-# or remove this file from the repo's .git/hooks/.
-exec /usr/local/bin/gitleaks protect --staged --redact --verbose
-EOF
-sudo chmod 0755 /etc/git-template/hooks/pre-commit
-
-# Configure git system-wide so future `git init` and `git clone` copy the hook
-sudo git config --system init.templatedir /etc/git-template
+# init.templatedir replaces the default template directory. Copy the distro
+# template first, then add the hook, so description, info/exclude, and the
+# sample hooks stay.
+install_git_template /usr/share/git-core/templates /etc/git-template
 
 # Verify
 /usr/local/bin/gitleaks version
