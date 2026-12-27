@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 import os
 from pathlib import Path
@@ -224,7 +226,7 @@ else:
         env = self._env(**extra)
         env["ARCH_SEED_LOG"] = str(self.root / "guest.log")
         return subprocess.run(
-            ["bash", "-c", f'source "{GUEST}"\n{body}'],
+            ["/bin/bash", "-c", f'source "{GUEST}"\n{body}'],
             capture_output=True,
             text=True,
             check=False,
@@ -259,11 +261,116 @@ else:
             "install_helper_tools",
             SEED_ARCH="x86_64",
             DNF_LOG=str(dnf_log),
-            PATH=str(self.bin) + ":/bin:/usr/bin",
+            PATH=str(self.bin),
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "dirmngr missing after gnupg2-full swap",
+            (self.root / "guest.log").read_text(),
+        )
+
+    def test_stdin_launch_reaches_the_helper(self) -> None:
+        dnf_log = self.root / "dnf.log"
+        self._executable(
+            "dnf",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DNF_LOG\"\nexit 0\n",
+        )
+        payload = base64.b64encode(gzip.compress(GUEST.read_bytes())).decode("ascii")
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch):
+                dnf_log.write_text("")
+                (self.root / "guest.log").write_text("")
+                env = self._env(
+                    SEED_ARCH=arch,
+                    SEED_VOLUME_ID="vol-0123456789abcdef0",
+                    DNF_LOG=str(dnf_log),
+                    PATH=str(self.bin),
+                )
+                env["ARCH_SEED_LOG"] = str(self.root / "guest.log")
+                command = (
+                    "export SEED_VOLUME_ID='vol-0123456789abcdef0'\n"
+                    "export SEED_ARCH='%s'\n"
+                    "printf '%%s' '%s' | /usr/bin/base64 -d | /usr/bin/gzip -d | /bin/bash\n"
+                ) % (arch, payload)
+                result = subprocess.run(
+                    ["/bin/bash", "-c", command],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("unbound variable", result.stderr)
+                self.assertIn("swap -y gnupg2-minimal gnupg2-full", dnf_log.read_text())
+                self.assertIn(
+                    "dirmngr missing after gnupg2-full swap",
+                    (self.root / "guest.log").read_text(),
+                )
+
+    def _mount_fakes(self) -> None:
+        self._executable(
+            "mount",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MOUNT_LOG\"\nexit 0\n",
+        )
+        self._executable(
+            "umount",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MOUNT_LOG\"\nexit 0\n",
+        )
+        self._executable(
+            "findmnt",
+            """#!/bin/sh
+target=
+while [ $# -gt 0 ]; do target=$1; shift; done
+if [ "$ESP_MODE" = same ]; then
+  printf '%s\\n' /dev/nvme0n1p1
+  exit 0
+fi
+case "$target" in
+  */mnt/boot) printf '%s\\n' /dev/other ;;
+  *) printf '%s\\n' /dev/nvme0n1p1 ;;
+esac
+""",
+        )
+
+    def test_x86_bootstrap_binds_the_esp(self) -> None:
+        mount_log = self.root / "mount.log"
+        self._mount_fakes()
+        bootstrap = self.root / "bootstrap"
+        (bootstrap / "mnt").mkdir(parents=True)
+        root = self.root / "root"
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{root}"',
+                    f'mount_x86_esp "{bootstrap}"',
+                    f'umount_x86_bootstrap "{bootstrap}"',
+                ]
+            ),
+            MOUNT_LOG=str(mount_log),
+            ESP_MODE="same",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = mount_log.read_text().splitlines()
+        self.assertIn(f"--bind {root}/boot {bootstrap}/mnt/boot", lines)
+        self.assertLess(lines.index(f"{bootstrap}/mnt/boot"), lines.index(f"{bootstrap}/mnt"))
+
+    def test_x86_bootstrap_refuses_a_different_esp_mount(self) -> None:
+        self._mount_fakes()
+        bootstrap = self.root / "bootstrap"
+        (bootstrap / "mnt").mkdir(parents=True)
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root / "root"}"',
+                    f'mount_x86_esp "{bootstrap}"',
+                ]
+            ),
+            MOUNT_LOG=str(self.root / "mount.log"),
+            ESP_MODE="different",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "ESP is not mounted in the bootstrap",
             (self.root / "guest.log").read_text(),
         )
 

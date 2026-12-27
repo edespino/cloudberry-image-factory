@@ -52,6 +52,31 @@ require_generated_boot_files() {
   fi
 }
 
+# mount --bind of the ext4 root hides the ESP. Bind the ESP mount point
+# into the bootstrap and refuse to continue when that mount is a different
+# filesystem.
+mount_x86_esp() {
+  local bootstrap=$1
+  local esp_src boot_src
+  mkdir -p "${bootstrap}/mnt/boot"
+  mount --bind "${root_mnt}/boot" "${bootstrap}/mnt/boot"
+  esp_src=$(findmnt -n -o SOURCE --target "${root_mnt}/boot")
+  boot_src=$(findmnt -n -o SOURCE --target "${bootstrap}/mnt/boot")
+  if [ -z "${esp_src}" ] || [ "${esp_src}" != "${boot_src}" ]; then
+    log "ESP is not mounted in the bootstrap (${esp_src:-none} vs ${boot_src:-none})"
+    exit 1
+  fi
+}
+
+umount_x86_bootstrap() {
+  local bootstrap=$1
+  umount "${bootstrap}/sys" || true
+  umount "${bootstrap}/proc" || true
+  umount "${bootstrap}/dev" || true
+  umount "${bootstrap}/mnt/boot"
+  umount "${bootstrap}/mnt"
+}
+
 recv_key() {
   fingerprint=$1
   install -d -m 0700 /root/.gnupg
@@ -85,15 +110,15 @@ install_x86() {
   printf '%s\n' 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "${bootstrap}/etc/pacman.d/mirrorlist"
   cp /etc/resolv.conf "${bootstrap}/etc/resolv.conf"
   mount --bind "${root_mnt}" "${bootstrap}/mnt"
+  # The root bind does not carry the ESP submount. Bind that mount itself
+  # so pacstrap writes the kernel and initramfs onto the ESP.
+  mount_x86_esp "${bootstrap}"
   mount --bind /dev "${bootstrap}/dev"
   mount --bind /proc "${bootstrap}/proc"
   mount --bind /sys "${bootstrap}/sys"
   log "pacstrap"
   chroot "${bootstrap}" /bin/bash -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm arch-install-scripts && pacstrap -K /mnt base linux mkinitcpio systemd openssh sudo cloud-init cloud-guest-utils curl ca-certificates tar kmod' >> /tmp/arch-seed.log 2>&1
-  umount "${bootstrap}/sys" || true
-  umount "${bootstrap}/proc" || true
-  umount "${bootstrap}/dev" || true
-  umount "${bootstrap}/mnt"
+  umount_x86_bootstrap "${bootstrap}"
   printf '%s\n' 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "${root_mnt}/etc/pacman.d/mirrorlist"
   linux_path=/vmlinuz-linux
   initrd_path=/initramfs-linux.img
@@ -274,7 +299,11 @@ umount_target() {
   umount "${root_mnt}"
 }
 
-if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+# SSM runs this file as `gzip -d | bash`. BASH_SOURCE then has no element
+# zero, and set -u would abort before the guest starts. Return only when
+# bash sourced a real path that is not this process.
+if [ -n "${BASH_SOURCE[0]+x}" ] && [ -n "${BASH_SOURCE[0]}" ] \
+  && [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
 
