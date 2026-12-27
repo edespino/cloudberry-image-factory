@@ -199,6 +199,14 @@ file:
     contents:
       - "gitleaks protect"
 
+  /etc/git-template/description:
+    exists: true
+    filetype: file
+
+  /etc/git-template/info/exclude:
+    exists: true
+    filetype: file
+
   # k9s installation
   /usr/local/bin/k9s:
     exists: true

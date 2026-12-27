@@ -83,6 +83,18 @@ file:
     exists: true
     mode: "0755"
     filetype: file
+  /etc/git-template/hooks/pre-commit:
+    exists: true
+    mode: "0755"
+    filetype: file
+    contents:
+      - "gitleaks protect"
+  /etc/git-template/description:
+    exists: true
+    filetype: file
+  /etc/git-template/info/exclude:
+    exists: true
+    filetype: file
   /usr/local/bin/starship:
     exists: true
     mode: "0755"
