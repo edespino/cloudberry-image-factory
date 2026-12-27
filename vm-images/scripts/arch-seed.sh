@@ -54,6 +54,65 @@ aws_text() {
   aws "$@" --output text --region "${REGION}"
 }
 
+# The guest appends the real failure to /tmp/arch-seed.log and redirects
+# pacstrap there. SSM's own streams do not carry that file. Read it while
+# the helper is still up. lines is a small integer (80 or 400).
+read_guest_log() {
+  local lines="$1"
+  local params id invocation status text i
+  params=$(mktemp)
+  python3 - "${params}" "${lines}" <<'PY'
+import json, pathlib, sys
+dest, lines = sys.argv[1:]
+command = "tail -n %d /tmp/arch-seed.log 2>/dev/null || true" % int(lines)
+pathlib.Path(dest).write_text(json.dumps({"commands": [command]}))
+PY
+  id=$(aws_text ssm send-command \
+    --instance-ids "${INSTANCE_ID}" \
+    --document-name "AWS-RunShellScript" \
+    --comment "arch-seed-guest-log" \
+    --parameters "file://${params}" \
+    --query "Command.CommandId") || { rm -f "${params}"; return 0; }
+  rm -f "${params}"
+  i=0
+  while [ "${i}" -lt 10 ]; do
+    invocation=$(aws ssm get-command-invocation \
+      --command-id "${id}" \
+      --instance-id "${INSTANCE_ID}" \
+      --output json \
+      --region "${REGION}" 2>/dev/null || true)
+    if [ -n "${invocation}" ]; then
+      status=$(printf '%s' "${invocation}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("Status",""))')
+      case "${status}" in
+        Success|Failed|Cancelled|TimedOut|Cancelling)
+          text=$(printf '%s' "${invocation}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("StandardOutputContent",""), end="")')
+          printf '%s' "${text}"
+          return 0
+          ;;
+      esac
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  return 0
+}
+
+show_guest_log() {
+  local lines="$1"
+  local announce_empty="$2"
+  local text
+  text=$(read_guest_log "${lines}" || true)
+  if [ -z "${text}" ]; then
+    if [ "${announce_empty}" = "yes" ]; then
+      echo "Guest log was empty." >&2
+    fi
+    return 0
+  fi
+  printf '%s\n' "--- guest log ---" >&2
+  printf '%s\n' "${text}" >&2
+  printf '%s\n' "--- guest log end ---" >&2
+}
+
 if [ "$#" -ne 1 ]; then
   usage
   exit 2
@@ -240,14 +299,25 @@ while [ "${i}" -lt "${SEED_GUEST_POLLS:-120}" ]; do
     case "${guest_status}" in
       Success)
         stdout=$(printf '%s' "${invocation}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("StandardOutputContent",""), end="")')
+        echo "Guest Success poll ${i}"
         break
         ;;
       Failed|Cancelled|TimedOut|Cancelling)
-        printf '%s' "${invocation}" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("StandardErrorContent","")); print(d.get("StandardOutputContent",""))' >&2
+        echo "Guest ${guest_status} poll ${i}" >&2
+        show_guest_log 400 yes
         echo "Error: guest command ${guest_status}" >&2
         exit 1
         ;;
+      InProgress|Pending|Delayed)
+        echo "Guest ${guest_status} poll ${i}"
+        every=${SEED_LOG_EVERY:-4}
+        if [ "${every}" != "0" ] && [ $((i % every)) -eq 0 ]; then
+          show_guest_log 80 no
+        fi
+        ;;
     esac
+  else
+    echo "Guest poll ${i} returned no invocation" >&2
   fi
   i=$((i + 1))
   sleep "${SEED_POLL_SECONDS:-15}"
