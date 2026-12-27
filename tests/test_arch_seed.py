@@ -214,3 +214,114 @@ else:
                 self.assertNotIn("pause_before_ssm", template)
         seed = (REPOSITORY / "vm-images/scripts/arch-seed.sh").read_text()
         self.assertIn("--boot-mode uefi", seed)
+
+    def _executable(self, name: str, text: str) -> None:
+        path = self.bin / name
+        path.write_text(text)
+        path.chmod(0o700)
+
+    def _guest(self, body: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        env = self._env(**extra)
+        env["ARCH_SEED_LOG"] = str(self.root / "guest.log")
+        return subprocess.run(
+            ["bash", "-c", f'source "{GUEST}"\n{body}'],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+
+    def test_helper_swaps_minimal_gnupg_for_full(self) -> None:
+        dnf_log = self.root / "dnf.log"
+        self._executable(
+            "dnf",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DNF_LOG\"\nexit 0\n",
+        )
+        self._executable("dirmngr", "#!/bin/sh\nexit 0\n")
+        result = self._guest(
+            "install_helper_tools",
+            SEED_ARCH="x86_64",
+            DNF_LOG=str(dnf_log),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = dnf_log.read_text().splitlines()
+        self.assertIn("swap -y gnupg2-minimal gnupg2-full", lines)
+        self.assertFalse(any("install" in line and " gnupg2" in line for line in lines))
+        self.assertNotIn("pacman -Ql", GUEST.read_text())
+
+    def test_helper_refuses_when_dirmngr_is_missing(self) -> None:
+        dnf_log = self.root / "dnf.log"
+        self._executable(
+            "dnf",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DNF_LOG\"\nexit 0\n",
+        )
+        result = self._guest(
+            "install_helper_tools",
+            SEED_ARCH="x86_64",
+            DNF_LOG=str(dnf_log),
+            PATH=str(self.bin) + ":/bin:/usr/bin",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "dirmngr missing after gnupg2-full swap",
+            (self.root / "guest.log").read_text(),
+        )
+
+    def test_arm_boot_uses_image_and_the_generated_initramfs(self) -> None:
+        boot = self.root / "boot"
+        boot.mkdir()
+        (boot / "Image").write_text("kernel")
+        (boot / "Image.gz").write_text("compressed")
+        ready = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_boot",
+                    'printf "%s %s %s\\n" "$linux_path" "$initrd_path" "$efi_name"',
+                ]
+            )
+        )
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        self.assertEqual(ready.stdout.strip(), "/Image /initramfs-linux.img BOOTAA64.EFI")
+        missing = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_boot",
+                    "require_generated_boot_files",
+                ]
+            )
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("boot files missing after mkinitcpio", (self.root / "guest.log").read_text())
+        (boot / "initramfs-linux.img").write_text("initramfs")
+        present = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_boot",
+                    "require_generated_boot_files",
+                    'printf "%s %s\\n" "$linux_path" "$initrd_path"',
+                ]
+            )
+        )
+        self.assertEqual(present.returncode, 0, present.stdout + present.stderr)
+        self.assertEqual(present.stdout.strip(), "/Image /initramfs-linux.img")
+
+    def test_arm_boot_rejects_a_compressed_kernel_name(self) -> None:
+        boot = self.root / "boot"
+        boot.mkdir()
+        (boot / "Image.gz").write_text("compressed")
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_boot",
+                ]
+            )
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            f"kernel missing on the ESP: {self.root}/boot/Image",
+            (self.root / "guest.log").read_text(),
+        )

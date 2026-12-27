@@ -7,11 +7,8 @@
 #
 set -eu
 
-: "${SEED_ARCH:?}"
-: "${SEED_VOLUME_ID:?}"
-
 log() {
-  printf '%s\n' "$*" >> /tmp/arch-seed.log
+  printf '%s\n' "$*" >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}"
 }
 
 # Release signing key published on https://archlinux.org/download/
@@ -20,71 +17,40 @@ ARCH_RELEASE_FINGERPRINT=3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C
 # Package signing key published on https://archlinuxarm.org/about/downloads
 ALARM_FINGERPRINT=68B3537F39A313B3E574D06777193F152BDBE6A6
 
-case "${SEED_ARCH}" in
-  x86_64|aarch64) ;;
-  *)
-    log "unsupported SEED_ARCH ${SEED_ARCH}"
-    exit 2
-    ;;
-esac
-
-log "installing helper tools"
-dnf install -y gnupg2 zstd parted e2fsprogs dosfstools cpio rpm file gzip
-if [ "${SEED_ARCH}" = "aarch64" ]; then
-  dnf install -y bsdtar || dnf install -y libarchive
-  command -v bsdtar >/dev/null
-fi
-
-want=$(printf '%s' "${SEED_VOLUME_ID}" | tr -d '-')
-disk=""
-i=0
-while [ "${i}" -lt 30 ]; do
-  for sys in /sys/block/nvme*n1; do
-    [ -e "${sys}/device/serial" ] || continue
-    serial=$(tr -d ' \n' < "${sys}/device/serial")
-    if [ "${serial}" = "${want}" ]; then
-      disk="/dev/$(basename "${sys}")"
-      break
-    fi
-  done
-  [ -n "${disk}" ] && break
-  i=$((i + 1))
-  sleep 2
-done
-if [ -z "${disk}" ]; then
-  log "volume ${SEED_VOLUME_ID} (serial ${want}) not found"
-  lsblk >> /tmp/arch-seed.log 2>&1 || true
-  exit 1
-fi
-log "seed disk ${disk}"
-
-parted -s "${disk}" mklabel gpt
-parted -s "${disk}" mkpart ESP fat32 1MiB 513MiB
-parted -s "${disk}" set 1 esp on
-parted -s "${disk}" mkpart root ext4 513MiB 100%
-partprobe "${disk}" || true
-esp_dev="${disk}p1"
-root_dev="${disk}p2"
-i=0
-while [ "${i}" -lt 30 ]; do
-  if [ -b "${esp_dev}" ] && [ -b "${root_dev}" ]; then
-    break
+install_helper_tools() {
+  log "installing helper tools"
+  dnf install -y zstd parted e2fsprogs dosfstools cpio rpm file gzip
+  # AL2023 ships gnupg2-minimal, which cannot use a keyserver.
+  dnf swap -y gnupg2-minimal gnupg2-full
+  if ! command -v dirmngr >/dev/null; then
+    log "dirmngr missing after gnupg2-full swap"
+    exit 1
   fi
-  i=$((i + 1))
-  sleep 1
-done
-[ -b "${esp_dev}" ] && [ -b "${root_dev}" ]
-mkfs.vfat -F 32 -n ESP "${esp_dev}"
-mkfs.ext4 -F -L root "${root_dev}"
+  if [ "${SEED_ARCH}" = "aarch64" ]; then
+    dnf install -y bsdtar || dnf install -y libarchive
+    command -v bsdtar >/dev/null
+  fi
+}
 
-root_mnt=/mnt/arch-seed
-mkdir -p "${root_mnt}"
-mount "${root_dev}" "${root_mnt}"
-mkdir -p "${root_mnt}/boot"
-mount "${esp_dev}" "${root_mnt}/boot"
-root_uuid=$(blkid -s UUID -o value "${root_dev}")
-esp_uuid=$(blkid -s UUID -o value "${esp_dev}")
-[ -n "${root_uuid}" ] && [ -n "${esp_uuid}" ]
+# linux-aarch64 ships /boot/Image and an mkinitcpio preset. The preset writes
+# /boot/initramfs-linux.img, which is not in the package file list.
+select_arm_boot() {
+  linux_path=/Image
+  initrd_path=/initramfs-linux.img
+  if [ ! -f "${root_mnt}/boot/Image" ]; then
+    log "kernel missing on the ESP: ${root_mnt}/boot/Image"
+    exit 1
+  fi
+  efi_name=BOOTAA64.EFI
+}
+
+require_generated_boot_files() {
+  if [ ! -f "${root_mnt}/boot/${linux_path#/}" ] \
+    || [ ! -f "${root_mnt}/boot/${initrd_path#/}" ]; then
+    log "boot files missing after mkinitcpio (${linux_path} ${initrd_path})"
+    exit 1
+  fi
+}
 
 recv_key() {
   fingerprint=$1
@@ -164,30 +130,7 @@ install_arm() {
     exit 1
   fi
   rm -rf "${root_mnt}/home/alarm"
-  linux_path=""
-  initrd_path=""
-  for path in $(chroot "${root_mnt}" pacman -Ql linux-aarch64 | awk '{ print $2 }'); do
-    base=$(basename "${path}")
-    case "${base}" in
-      vmlinuz*) linux_path="/${base}" ;;
-      initramfs*|initrd*) initrd_path="/${base}" ;;
-    esac
-  done
-  if [ -z "${linux_path}" ]; then
-    for path in $(chroot "${root_mnt}" pacman -Ql linux-aarch64 | awk '{ print $2 }'); do
-      base=$(basename "${path}")
-      case "${base}" in
-        Image|Image.gz) linux_path="/${base}" ;;
-      esac
-    done
-  fi
-  if [ -z "${linux_path}" ] || [ -z "${initrd_path}" ]; then
-    log "linux-aarch64 boot files not found (${linux_path:-none} ${initrd_path:-none})"
-    exit 1
-  fi
-  [ -f "${root_mnt}/boot/${linux_path#/}" ]
-  [ -f "${root_mnt}/boot/${initrd_path#/}" ]
-  efi_name=BOOTAA64.EFI
+  select_arm_boot
 }
 
 mount_target() {
@@ -259,6 +202,7 @@ UUID=${root_uuid} / ext4 defaults 0 1
 UUID=${esp_uuid} /boot vfat defaults,umask=0077 0 2
 EOF
   chroot "${root_mnt}" mkinitcpio -P >> /tmp/arch-seed.log 2>&1
+  require_generated_boot_files
   chroot "${root_mnt}" bootctl --esp-path=/boot --no-variables install >> /tmp/arch-seed.log 2>&1
   found=$(find "${root_mnt}/boot" -iname "${efi_name}" | head -n 1)
   if [ -z "${found}" ]; then
@@ -329,6 +273,74 @@ umount_target() {
   umount "${root_mnt}/boot"
   umount "${root_mnt}"
 }
+
+if [ "${BASH_SOURCE[0]}" != "$0" ]; then
+  return 0
+fi
+
+: "${SEED_ARCH:?}"
+: "${SEED_VOLUME_ID:?}"
+
+case "${SEED_ARCH}" in
+  x86_64|aarch64) ;;
+  *)
+    log "unsupported SEED_ARCH ${SEED_ARCH}"
+    exit 2
+    ;;
+esac
+
+install_helper_tools
+
+want=$(printf '%s' "${SEED_VOLUME_ID}" | tr -d '-')
+disk=""
+i=0
+while [ "${i}" -lt 30 ]; do
+  for sys in /sys/block/nvme*n1; do
+    [ -e "${sys}/device/serial" ] || continue
+    serial=$(tr -d ' \n' < "${sys}/device/serial")
+    if [ "${serial}" = "${want}" ]; then
+      disk="/dev/$(basename "${sys}")"
+      break
+    fi
+  done
+  [ -n "${disk}" ] && break
+  i=$((i + 1))
+  sleep 2
+done
+if [ -z "${disk}" ]; then
+  log "volume ${SEED_VOLUME_ID} (serial ${want}) not found"
+  lsblk >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1 || true
+  exit 1
+fi
+log "seed disk ${disk}"
+
+parted -s "${disk}" mklabel gpt
+parted -s "${disk}" mkpart ESP fat32 1MiB 513MiB
+parted -s "${disk}" set 1 esp on
+parted -s "${disk}" mkpart root ext4 513MiB 100%
+partprobe "${disk}" || true
+esp_dev="${disk}p1"
+root_dev="${disk}p2"
+i=0
+while [ "${i}" -lt 30 ]; do
+  if [ -b "${esp_dev}" ] && [ -b "${root_dev}" ]; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+[ -b "${esp_dev}" ] && [ -b "${root_dev}" ]
+mkfs.vfat -F 32 -n ESP "${esp_dev}"
+mkfs.ext4 -F -L root "${root_dev}"
+
+root_mnt=/mnt/arch-seed
+mkdir -p "${root_mnt}"
+mount "${root_dev}" "${root_mnt}"
+mkdir -p "${root_mnt}/boot"
+mount "${esp_dev}" "${root_mnt}/boot"
+root_uuid=$(blkid -s UUID -o value "${root_dev}")
+esp_uuid=$(blkid -s UUID -o value "${esp_dev}")
+[ -n "${root_uuid}" ] && [ -n "${esp_uuid}" ]
 
 if [ "${SEED_ARCH}" = "x86_64" ]; then
   install_x86
