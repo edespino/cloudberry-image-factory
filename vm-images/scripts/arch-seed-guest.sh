@@ -9,6 +9,7 @@ set -eu
 
 log() {
   printf '%s\n' "$*" >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}"
+  printf '%s\n' "$*" >&2
 }
 
 # Release signing key published on https://archlinux.org/download/
@@ -306,6 +307,12 @@ if [ -n "${BASH_SOURCE[0]+x}" ] && [ -n "${BASH_SOURCE[0]}" ] \
   && [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
+
+# A failing command often writes only to the log file. Record the line
+# before the parent terminates this helper. errtrace makes the trap fire
+# inside functions; without it only the top-level command is recorded.
+set -o errtrace
+trap 'status=$?; printf "guest exit %s line %s\n" "${status}" "${LINENO}" >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}"; exit "${status}"' ERR
 
 : "${SEED_ARCH:?}"
 : "${SEED_VOLUME_ID:?}"

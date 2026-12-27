@@ -252,6 +252,7 @@ Before committing, verify:
 - x86_64 is official Arch. aarch64 is Arch Linux ARM (`ID=archarm`), because Arch has no official aarch64 port.
 - Default user: `arch`. The harness SSH user for `arch` and `arch-arm64` is `arch`.
 - Package manager: `pacman`. The base image does not install Docker or the compile toolchain.
+- While the guest runs, `arch-seed.sh` prints `Guest <status> poll <n>` and, every few polls, the tail of the helper's `/tmp/arch-seed.log`. A failed guest prints that log, then `Error: guest command <status>`, before the helper is terminated.
 
 ## Common Errors and Solutions
 

@@ -60,18 +60,56 @@ elif operation == "describe-volumes":
 elif operation == "describe-instance-information":
     print("Online")
 elif operation == "send-command":
-    print("cmd-0123456789abcdef0")
+    comment = ""
+    if "--comment" in args:
+        comment = args[args.index("--comment") + 1]
+    state = os.environ.get("FAKE_AWS_STATE", "")
+    if state:
+        with open(state, "w") as stream:
+            stream.write(comment)
+    if comment == "arch-seed-guest-log":
+        print("cmd-guest-log")
+    else:
+        print("cmd-0123456789abcdef0")
 elif operation == "get-command-invocation":
-    name = os.environ.get(
-        "FAKE_BOOTSTRAP_NAME",
-        "archlinux-bootstrap-2026.12.01-x86_64.tar.zst",
-    )
-    json.dump({
-        "Status": "Success",
-        "StandardOutputContent": "BOOTSTRAP_NAME=%s\\n" % name,
-        "StandardErrorContent": "",
-    }, sys.stdout)
-    print()
+    command_id = ""
+    if "--command-id" in args:
+        command_id = args[args.index("--command-id") + 1]
+    if command_id == "cmd-guest-log":
+        json.dump({
+            "Status": "Success",
+            "StandardOutputContent": os.environ.get("FAKE_GUEST_LOG", ""),
+            "StandardErrorContent": "",
+        }, sys.stdout)
+        print()
+    else:
+        pending = int(os.environ.get("FAKE_GUEST_PENDING", "0"))
+        count_path = os.environ.get("FAKE_AWS_STATE", "") + ".guest-polls"
+        seen = 0
+        if count_path != ".guest-polls" and os.path.exists(count_path):
+            seen = int(open(count_path).read() or "0")
+        seen += 1
+        if count_path != ".guest-polls":
+            with open(count_path, "w") as stream:
+                stream.write(str(seen))
+        status = os.environ.get("FAKE_GUEST_STATUS", "Success")
+        if seen <= pending:
+            status = "InProgress"
+        name = os.environ.get(
+            "FAKE_BOOTSTRAP_NAME",
+            "archlinux-bootstrap-2026.12.01-x86_64.tar.zst",
+        )
+        stdout = "BOOTSTRAP_NAME=%s\\n" % name
+        stderr = ""
+        if status not in ("Success", "InProgress", "Pending", "Delayed"):
+            stdout = os.environ.get("FAKE_GUEST_STDOUT", "MKFS_TRANSCRIPT_MARKER\\n")
+            stderr = os.environ.get("FAKE_GUEST_STDERR", "GPG_STDERR_MARKER\\n")
+        json.dump({
+            "Status": status,
+            "StandardOutputContent": stdout,
+            "StandardErrorContent": stderr,
+        }, sys.stdout)
+        print()
 elif operation == "create-snapshot":
     print("snap-0123456789abcdef0")
 elif operation == "describe-snapshots":
@@ -103,6 +141,7 @@ else:
             env.pop(key, None)
         env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
         env["FAKE_AWS_LOG"] = str(self.aws_log)
+        env["FAKE_AWS_STATE"] = str(self.root / "aws-state")
         env["SEED_POLL_SECONDS"] = "0"
         env["SEED_TIMESTAMP"] = "20261227-000000"
         env.update(extra)
@@ -179,6 +218,46 @@ else:
                 self.assertNotIn("deregister-image", self._operations())
                 self.assertNotIn("delete-snapshot", self._operations())
 
+    def test_guest_failure_prints_the_helper_log_last(self) -> None:
+        result = self._run(
+            "x86_64",
+            FAKE_GUEST_STATUS="Failed",
+            FAKE_GUEST_LOG="pacstrap: target not found\nguest exit 1 line 120\n",
+            FAKE_GUEST_STDOUT="MKFS_TRANSCRIPT_MARKER\n",
+            FAKE_GUEST_STDERR="GPG_STDERR_MARKER\n",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Guest Failed poll 0", result.stderr)
+        self.assertIn("--- guest log ---", result.stderr)
+        self.assertIn("pacstrap: target not found", result.stderr)
+        self.assertIn("guest exit 1 line 120", result.stderr)
+        self.assertIn("--- guest log end ---", result.stderr)
+        self.assertNotIn("MKFS_TRANSCRIPT_MARKER", result.stdout + result.stderr)
+        self.assertNotIn("GPG_STDERR_MARKER", result.stdout + result.stderr)
+        self.assertEqual(
+            result.stderr.strip().splitlines()[-1],
+            "Error: guest command Failed",
+        )
+        self.assertNotIn("deregister-image", self._operations())
+        self.assertIn("terminate-instances", self._operations())
+        log_fetches = [
+            call for call in self._calls()
+            if len(call) > 1 and call[1] == "send-command" and "arch-seed-guest-log" in call
+        ]
+        self.assertEqual(len(log_fetches), 1)
+
+    def test_guest_progress_prints_status_and_a_log_tail(self) -> None:
+        result = self._run(
+            "x86_64",
+            FAKE_GUEST_PENDING="1",
+            FAKE_GUEST_LOG="installing helper tools\n",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Guest InProgress poll 0", result.stdout)
+        self.assertIn("installing helper tools", result.stderr)
+        self.assertIn("Guest Success poll 1", result.stdout)
+        self.assertIn("AMI_ID=ami-0fedcba9876543210", result.stdout)
+
     def test_failed_register_deletes_only_its_snapshot(self) -> None:
         result = self._run("x86_64", FAKE_REGISTER_FAILURE="1")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -232,6 +311,26 @@ else:
             check=False,
             env=env,
         )
+
+    def test_executed_guest_records_the_failing_line(self) -> None:
+        env = self._env(
+            SEED_ARCH="x86_64",
+            SEED_VOLUME_ID="vol-0123456789abcdef0",
+        )
+        env["ARCH_SEED_LOG"] = str(self.root / "guest.log")
+        env["PATH"] = str(self.bin)
+        result = subprocess.run(
+            ["/bin/bash", str(GUEST)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("installing helper tools", result.stderr)
+        log = (self.root / "guest.log").read_text()
+        self.assertIn("installing helper tools", log)
+        self.assertIn("guest exit ", log)
 
     def test_helper_swaps_minimal_gnupg_for_full(self) -> None:
         dnf_log = self.root / "dnf.log"
