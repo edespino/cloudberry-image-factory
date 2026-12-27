@@ -1,0 +1,216 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+SCRIPT = REPOSITORY / "vm-images/scripts/arch-seed.sh"
+GUEST = REPOSITORY / "vm-images/scripts/arch-seed-guest.sh"
+
+
+class ArchSeedTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.aws_log = self.root / "aws.log"
+        self._write_fake_aws()
+
+    def _write_fake_aws(self) -> None:
+        path = self.bin / "aws"
+        path.write_text(
+            """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_AWS_LOG"], "a") as stream:
+    stream.write(json.dumps(args) + "\\n")
+operation = args[1] if len(args) > 1 else ""
+query = ""
+if "--query" in args:
+    query = args[args.index("--query") + 1]
+if operation == "get-caller-identity":
+    print(os.environ.get("FAKE_ACCOUNT", "260369602265"))
+elif operation == "describe-subnets":
+    print("subnet-0a1b2c3d4e5f60718\\tvpc-0f1e2d3c4b5a69788\\tus-west-2a")
+elif operation == "describe-nat-gateways":
+    print(os.environ.get("FAKE_NAT_GATEWAYS", "1"))
+elif operation == "get-instance-profile":
+    print("ami-build-ssm")
+elif operation == "describe-security-groups":
+    print("sg-0abc1234def567890")
+elif operation == "describe-images":
+    print("ami-0123456789abcdef0")
+elif operation == "run-instances":
+    print("i-0123456789abcdef0")
+elif operation == "describe-instances":
+    print("running")
+elif operation == "create-volume":
+    print("vol-0123456789abcdef0")
+elif operation == "describe-volumes":
+    print("attached" if "Attachments" in query else "available")
+elif operation == "describe-instance-information":
+    print("Online")
+elif operation == "send-command":
+    print("cmd-0123456789abcdef0")
+elif operation == "get-command-invocation":
+    name = os.environ.get(
+        "FAKE_BOOTSTRAP_NAME",
+        "archlinux-bootstrap-2026.12.01-x86_64.tar.zst",
+    )
+    json.dump({
+        "Status": "Success",
+        "StandardOutputContent": "BOOTSTRAP_NAME=%s\\n" % name,
+        "StandardErrorContent": "",
+    }, sys.stdout)
+    print()
+elif operation == "create-snapshot":
+    print("snap-0123456789abcdef0")
+elif operation == "describe-snapshots":
+    print("completed")
+elif operation == "register-image":
+    if os.environ.get("FAKE_REGISTER_FAILURE") == "1":
+        raise SystemExit(1)
+    print("ami-0fedcba9876543210")
+elif operation in (
+    "attach-volume", "detach-volume", "terminate-instances",
+    "delete-volume", "delete-snapshot",
+):
+    print("ok")
+else:
+    sys.stderr.write("unhandled aws operation: %s\\n" % operation)
+    raise SystemExit(99)
+"""
+        )
+        path.chmod(0o700)
+
+    def _env(self, **extra: str) -> dict[str, str]:
+        env = os.environ.copy()
+        for key in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_PROFILE",
+        ):
+            env.pop(key, None)
+        env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
+        env["FAKE_AWS_LOG"] = str(self.aws_log)
+        env["SEED_POLL_SECONDS"] = "0"
+        env["SEED_TIMESTAMP"] = "20261227-000000"
+        env.update(extra)
+        return env
+
+    def _run(self, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(**extra),
+        )
+
+    def _calls(self) -> list[list[str]]:
+        if not self.aws_log.exists():
+            return []
+        return [json.loads(line) for line in self.aws_log.read_text().splitlines()]
+
+    def _operations(self) -> list[str]:
+        return [call[1] for call in self._calls() if len(call) > 1]
+
+    def test_shell_syntax_is_valid(self) -> None:
+        for script in (SCRIPT, GUEST):
+            result = subprocess.run(
+                ["bash", "-n", str(script)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bad_arch_exits_before_aws(self) -> None:
+        result = self._run("nope")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self._calls(), [])
+
+    def test_nat_off_exits_before_any_instance(self) -> None:
+        result = self._run("x86_64", FAKE_NAT_GATEWAYS="0")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("run-instances", self._operations())
+        self.assertNotIn("deregister-image", self._operations())
+
+    def test_helper_filter_follows_the_arch(self) -> None:
+        cases = {
+            "x86_64": (
+                "al2023-ami-2023.*-kernel-6.1-x86_64",
+                "t3.large",
+            ),
+            "aarch64": (
+                "al2023-ami-2023.*-kernel-6.1-arm64",
+                "t4g.large",
+            ),
+        }
+        for arch, (name_filter, instance_type) in cases.items():
+            with self.subTest(arch=arch):
+                self.aws_log.unlink(missing_ok=True)
+                result = self._run(arch)
+                self.assertEqual(
+                    result.returncode, 0, result.stdout + result.stderr
+                )
+                images = [
+                    call for call in self._calls() if len(call) > 1 and call[1] == "describe-images"
+                ]
+                self.assertTrue(images)
+                self.assertTrue(
+                    any(name_filter in arg for arg in images[0]),
+                    images[0],
+                )
+                launched = [
+                    call for call in self._calls() if len(call) > 1 and call[1] == "run-instances"
+                ]
+                self.assertEqual(launched[0].count(instance_type), 1)
+                self.assertNotIn("deregister-image", self._operations())
+                self.assertNotIn("delete-snapshot", self._operations())
+
+    def test_failed_register_deletes_only_its_snapshot(self) -> None:
+        result = self._run("x86_64", FAKE_REGISTER_FAILURE="1")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("deregister-image", self._operations())
+        deleted = [
+            call for call in self._calls() if len(call) > 1 and call[1] == "delete-snapshot"
+        ]
+        self.assertEqual(len(deleted), 1)
+        self.assertIn("snap-0123456789abcdef0", deleted[0])
+
+    def test_harness_uses_the_arch_ssh_user(self) -> None:
+        text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
+        self.assertIn("arch|arch-arm64)", text)
+        self.assertIn('OS_USER="arch"', text)
+
+    def test_templates_launch_the_private_uefi_seed(self) -> None:
+        expected = {
+            "arch": "archlinux-seed-x86_64-*",
+            "arch-arm64": "archlinux-seed-aarch64-*",
+        }
+        for os_name, seed_filter in expected.items():
+            template = (
+                REPOSITORY
+                / "vm-images/aws/archlinux/build"
+                / os_name
+                / "main.pkr.hcl"
+            ).read_text()
+            with self.subTest(os_name=os_name):
+                # amazon-ebs rejects boot_mode. The seed registers it.
+                self.assertNotIn("boot_mode", template)
+                self.assertIn('owners      = ["self"]', template)
+                self.assertIn(seed_filter, template)
+                self.assertNotIn("user_data_file", template)
+                self.assertNotIn("user_data", template)
+                self.assertNotIn("pause_before_ssm", template)
+        seed = (REPOSITORY / "vm-images/scripts/arch-seed.sh").read_text()
+        self.assertIn("--boot-mode uefi", seed)

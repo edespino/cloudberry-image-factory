@@ -77,6 +77,8 @@ cloudberry-image-factory/
 ├── vm-images/
 │   ├── scripts/                 # Build scripts, shared by every family
 │   │   ├── packer-build-and-test.sh
+│   │   ├── arch-seed.sh            # Private Arch seed AMI from a tarball
+│   │   ├── arch-seed-guest.sh      # Root volume build on the seed helper
 │   │   ├── check-pinned-checksums.py
 │   │   ├── private-runtime-key.py
 │   │   └── validate-ami-metadata.py
@@ -97,10 +99,13 @@ cloudberry-image-factory/
 │       │   └── ubuntu24/         # SynxDB Cloud on Ubuntu 24.04
 │       ├── partner-workstation/build/
 │       │   └── rocky9/           # Partner workstation on Rocky Linux 9
-│       └── agentic/build/
-│           ├── ubuntu26/         # Standalone AI-tooling image on Ubuntu 26.04
-│           ├── ubuntu26-arm64/   # Same image on arm64 (Graviton)
-│           └── ubuntu26-gpu/     # NVIDIA L4 inference image chained from ubuntu26
+│       ├── agentic/build/
+│       │   ├── ubuntu26/         # Standalone AI-tooling image on Ubuntu 26.04
+│       │   ├── ubuntu26-arm64/   # Same image on arm64 (Graviton)
+│       │   └── ubuntu26-gpu/     # NVIDIA L4 inference image chained from ubuntu26
+│       └── archlinux/build/
+│           ├── arch/             # Bootable Arch Linux base (x86_64), seed from arch-seed.sh
+│           └── arch-arm64/       # Bootable Arch Linux ARM base (aarch64), seed from arch-seed.sh
 │       # Each build directory contains:
 │       #   main.pkr.hcl        - Packer configuration
 │       #   scripts/            - OS-specific scripts
@@ -127,6 +132,8 @@ cloudberry-image-factory/
 | **agentic** | ubuntu26 | APT | Standalone AI-tooling image (Ubuntu 26.04) |
 | **agentic** | ubuntu26-arm64 | APT | Same image on arm64/Graviton (no dysk — x86-only binary) |
 | **agentic** | ubuntu26-gpu | APT | x86_64 NVIDIA L4 inference image chained from the `ubuntu26` `-PASSED` AMI; `g6.xlarge` builder; NVIDIA 580 server driver, nvtop, Ollama (loopback only) |
+| **archlinux** | arch | pacman | Bootable base from the official x86_64 bootstrap. Run `arch-seed.sh x86_64` before Packer |
+| **archlinux** | arch-arm64 | pacman | Bootable base from the Arch Linux ARM generic tarball. Run `arch-seed.sh aarch64` before Packer |
 
 > **Archived (2026-07-24):** `al2023`, `centos10`, `debian12`, `ubuntu20`, and `ubuntu22` were
 > removed after ~9 months without maintenance. They remain recoverable from git history.
@@ -136,9 +143,9 @@ cloudberry-image-factory/
 > **Retired (2026-07-27):** `rocky8` was removed and remains recoverable from git history.
 
 **Common Features Across All Builds:**
-- Docker Community Edition with 1GB shared memory
 - Goss validation testing framework
-- Development tools and utilities
+
+Docker Community Edition is installed by the cloudberry, synxdb-cloud, agentic, and partner-workstation templates. The archlinux family is a bootable base and does not install Docker.
 
 Cloudberry Database build dependencies are on the `cloudberry` family only. `partner-workstation` and `synxdb-cloud` do not ship that compile toolchain.
 

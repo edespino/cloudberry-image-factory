@@ -179,6 +179,9 @@ case "$OS_NAME" in
     amazon*|amzn*|al2023*|centos10)
         OS_USER="ec2-user"
         ;;
+    arch|arch-arm64)
+        OS_USER="arch"
+        ;;
     *)
         OS_USER="rocky"  # Default to rocky for cloudberry builds
         ;;
