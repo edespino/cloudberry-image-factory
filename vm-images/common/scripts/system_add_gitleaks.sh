@@ -30,6 +30,21 @@ if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
   return 0
 fi
 
+# A chained image (ubuntu26-gpu) already has the binary. Refresh the
+# template and the hook without downloading gitleaks again. The two path
+# variables exist so tests can point at a temporary tree.
+if [[ "${GITLEAKS_TEMPLATE_ONLY:-}" == "1" ]]; then
+  gitleaks_bin="${GITLEAKS_BIN:-/usr/local/bin/gitleaks}"
+  if [[ ! -x "${gitleaks_bin}" ]]; then
+    echo "ERROR: gitleaks is not installed: ${gitleaks_bin}"
+    exit 1
+  fi
+  install_git_template \
+    "${GIT_TEMPLATE_STOCK:-/usr/share/git-core/templates}" \
+    "${GIT_TEMPLATE_DEST:-/etc/git-template}"
+  exit 0
+fi
+
 echo "Executing system_add_gitleaks.sh..."
 
 # Detect architecture (gitleaks uses x64/arm64 naming, not amd64)
