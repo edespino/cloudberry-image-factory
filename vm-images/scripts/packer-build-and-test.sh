@@ -798,8 +798,28 @@ for ((i=1; i<=40; i++)); do
   if [ "$i" -eq 40 ]; then
     echo "${INSTANCE_ID} did not come Online in Session Manager. Exiting."
     echo "--- console ${INSTANCE_ID} ---"
-    aws ec2 get-console-output --instance-id "${INSTANCE_ID}" --latest \
-      --output text --query Output --region "${REGION}" || true
+    console_file="$(mktemp)"
+    if aws ec2 get-console-output --instance-id "${INSTANCE_ID}" --latest \
+      --output json --region "${REGION}" >"${console_file}" 2>/dev/null; then
+      python3 - "${console_file}" <<'PY'
+import base64
+import json
+import sys
+
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+raw = doc.get("Output") or ""
+if not raw:
+    sys.exit(0)
+try:
+    text = base64.b64decode(raw, validate=True).decode("utf-8", "replace")
+except Exception:
+    text = raw
+sys.stdout.write(text)
+if not text.endswith("\n"):
+    sys.stdout.write("\n")
+PY
+    fi
+    rm -f "${console_file}"
     echo "--- console end ---"
     error_handler
   fi

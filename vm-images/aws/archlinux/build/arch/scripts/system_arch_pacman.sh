@@ -20,11 +20,21 @@ sudo pacman-key --init
 sudo pacman-key --populate "${keyring}"
 sudo pacman -Syu --noconfirm
 
-# The seed's loader entry has no serial console. EC2 get-console-output
-# stays empty until the captured image boots with one.
+# The ESP is mounted at /boot with umask 0077. The build user cannot see
+# the loader entry, and a skipped edit leaves get-console-output empty.
 entry=/boot/loader/entries/arch.conf
-if [ -f "${entry}" ] && ! grep -q 'console=ttyS0' "${entry}"; then
+if ! sudo test -f "${entry}"; then
+  echo "boot entry missing: ${entry}"
+  exit 1
+fi
+if ! sudo grep -q 'console=ttyS0' "${entry}"; then
   sudo sed -i 's/^options /options console=ttyS0,115200n8 /' "${entry}"
 fi
+if ! sudo grep -q 'console=ttyS0,115200n8' "${entry}"; then
+  echo "serial console was not added to ${entry}"
+  sudo grep '^options ' "${entry}" || true
+  exit 1
+fi
+sudo grep '^options ' "${entry}"
 
 echo "system_arch_pacman.sh execution completed."
