@@ -20,4 +20,11 @@ sudo pacman-key --init
 sudo pacman-key --populate "${keyring}"
 sudo pacman -Syu --noconfirm
 
+# The seed's loader entry has no serial console. EC2 get-console-output
+# stays empty until the captured image boots with one.
+entry=/boot/loader/entries/arch.conf
+if [ -f "${entry}" ] && ! grep -q 'console=ttyS0' "${entry}"; then
+  sudo sed -i 's/^options /options console=ttyS0,115200n8 /' "${entry}"
+fi
+
 echo "system_arch_pacman.sh execution completed."

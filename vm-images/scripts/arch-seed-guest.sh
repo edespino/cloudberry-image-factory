@@ -348,7 +348,7 @@ EOF
 title   Arch Linux
 linux   ${linux_path}
 initrd  ${initrd_path}
-options root=UUID=${root_uuid} rw
+options console=ttyS0,115200n8 root=UUID=${root_uuid} rw
 EOF
   case "${SEED_ARCH}" in
     x86_64) rpm_url="https://s3.us-west-2.amazonaws.com/amazon-ssm-us-west-2/latest/linux_amd64/amazon-ssm-agent.rpm" ;;

@@ -439,6 +439,28 @@ printf '%s\\n' "$device"
 """,
         )
 
+    def test_boot_entry_sets_the_serial_console(self) -> None:
+        guest = GUEST.read_text()
+        self.assertIn("console=ttyS0,115200n8 root=UUID=${root_uuid} rw", guest)
+        for os_name in ("arch", "arch-arm64"):
+            script = (
+                REPOSITORY
+                / "vm-images/aws/archlinux/build"
+                / os_name
+                / "scripts/system_arch_pacman.sh"
+            ).read_text()
+            with self.subTest(os_name=os_name):
+                self.assertIn("console=ttyS0,115200n8", script)
+                self.assertIn("/boot/loader/entries/arch.conf", script)
+
+    def test_ssm_timeout_prints_the_serial_console(self) -> None:
+        text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
+        self.assertIn("did not come Online in Session Manager", text)
+        self.assertLess(
+            text.index("get-console-output"),
+            text.index("did not come Online in Session Manager") + 400,
+        )
+
     def test_cloud_init_units_are_enabled_and_sshd_waits(self) -> None:
         root = self.root / "image"
         unit_dir = root / "usr/lib/systemd/system"
