@@ -321,8 +321,20 @@ system_info:
     shell: /bin/bash
 EOF
   mkdir -p "${root_mnt}/etc/mkinitcpio.conf.d"
-  cat > "${root_mnt}/etc/mkinitcpio.conf.d/ec2.conf" <<'EOF'
-MODULES=(nvme nvme-core ena)
+  # The x86 kernel ships ena as a module. The Arch Linux ARM kernel builds
+  # it in, and mkinitcpio exits when a named module file is absent.
+  ec2_modules="nvme nvme-core"
+  for ko in \
+    "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko \
+    "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko.*
+  do
+    if [ -e "${ko}" ]; then
+      ec2_modules="${ec2_modules} ena"
+      break
+    fi
+  done
+  cat > "${root_mnt}/etc/mkinitcpio.conf.d/ec2.conf" <<EOF
+MODULES=(${ec2_modules})
 HOOKS=(base systemd autodetect modconf block filesystems fsck)
 EOF
   cat > "${root_mnt}/etc/fstab" <<EOF
@@ -372,8 +384,14 @@ EOF
     aarch64) printf '%s\n' "${info}" | grep -q 'aarch64' ;;
   esac
   [ -n "${kver}" ]
-  chroot "${root_mnt}" modinfo -k "${kver}" ena >/dev/null
-  chroot "${root_mnt}" modinfo -k "${kver}" nvme >/dev/null
+  if ! chroot "${root_mnt}" modinfo -k "${kver}" ena >/dev/null; then
+    log "ena is not built in and not a module"
+    exit 1
+  fi
+  if ! chroot "${root_mnt}" modinfo -k "${kver}" nvme >/dev/null; then
+    log "nvme is not built in and not a module"
+    exit 1
+  fi
   enable_unit systemd-networkd.service
   enable_unit systemd-resolved.service
   enable_unit sshd.service

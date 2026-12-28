@@ -642,6 +642,13 @@ printf '%s\\n' "$device"
             (self.root / "guest.log").read_text(),
         )
 
+    def test_ena_is_added_to_the_initramfs_only_when_the_module_file_exists(self) -> None:
+        guest = GUEST.read_text()
+        self.assertIn("ena.ko", guest)
+        self.assertIn("MODULES=(${ec2_modules})", guest)
+        self.assertNotIn("MODULES=(nvme nvme-core ena)", guest)
+        self.assertIn("ena is not built in and not a module", guest)
+
     def test_arm_replaces_the_tarball_resolv_symlink(self) -> None:
         arm = GUEST.read_text().split("install_arm()", 1)[1].split("\nmount_target()", 1)[0]
         remove = 'rm -f "${root_mnt}/etc/resolv.conf"'
