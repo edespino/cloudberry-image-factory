@@ -462,7 +462,7 @@ printf '%s\\n' "$device"
         root_bind = f"--bind {root} {bootstrap}/mnt"
         self.assertLess(lines.index(self_bind), lines.index(root_bind))
         self.assertLess(lines.index(root_bind), lines.index(f"--bind {root}/boot {bootstrap}/mnt/boot"))
-        self.assertEqual(lines[-1], str(bootstrap))
+        self.assertEqual(lines[-1], f"-R {bootstrap}")
 
     def test_x86_umount_drops_pacstrap_mounts_before_the_scratch_disk(self) -> None:
         mount_log = self.root / "mount.log"
@@ -481,7 +481,8 @@ printf '%s\\n' "$device"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = mount_log.read_text().splitlines()
         disk = f"{bootstrap}/mnt"
-        self.assertLess(lines.index(f"-R {disk}"), lines.index(str(bootstrap)))
+        self.assertLess(lines.index(f"-R {disk}"), lines.index(f"-R {bootstrap}"))
+        self.assertIn(f"releasing holders of {disk}", (self.root / "guest.log").read_text())
 
     def test_x86_bootstrap_binds_the_esp(self) -> None:
         mount_log = self.root / "mount.log"
