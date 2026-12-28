@@ -92,9 +92,10 @@ mount_x86_bootstrap() {
   mount --bind /sys "${bootstrap}/sys"
 }
 
-umount_required() {
+umount_logged() {
   local target=$1
-  if ! umount "${target}" >>"${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
+  shift
+  if ! umount "$@" "${target}" >>"${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
     log "umount failed: ${target}"
     exit 1
   fi
@@ -102,27 +103,13 @@ umount_required() {
 
 umount_x86_bootstrap() {
   local bootstrap=$1
-  local sub
   umount "${bootstrap}/sys" || true
   umount "${bootstrap}/proc" || true
   umount "${bootstrap}/dev" || true
-  # pacstrap mounts these inside the target. A leftover child makes
-  # umount of the scratch disk exit 32.
-  for sub in \
-    sys/firmware/efi/efivars \
-    dev/pts \
-    dev/shm \
-    dev \
-    proc \
-    sys \
-    run \
-    tmp
-  do
-    umount "${bootstrap}/mnt/${sub}" >/dev/null 2>&1 || true
-  done
-  umount_required "${bootstrap}/mnt/boot"
-  umount_required "${bootstrap}/mnt"
-  umount_required "${bootstrap}"
+  # -R unmounts the scratch disk and every child under it. A plain umount
+  # of sys fails while a cgroup mount is still there, and the disk stays busy.
+  umount_logged "${bootstrap}/mnt" -R
+  umount_logged "${bootstrap}"
 }
 
 recv_key() {
