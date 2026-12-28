@@ -464,6 +464,30 @@ printf '%s\\n' "$device"
         self.assertLess(lines.index(root_bind), lines.index(f"--bind {root}/boot {bootstrap}/mnt/boot"))
         self.assertEqual(lines[-1], str(bootstrap))
 
+    def test_x86_umount_drops_pacstrap_mounts_before_the_scratch_disk(self) -> None:
+        mount_log = self.root / "mount.log"
+        self._mount_fakes()
+        bootstrap = self.root / "bootstrap"
+        (bootstrap / "mnt").mkdir(parents=True)
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root / "root"}"',
+                    f'umount_x86_bootstrap "{bootstrap}"',
+                ]
+            ),
+            MOUNT_LOG=str(mount_log),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = mount_log.read_text().splitlines()
+        disk = f"{bootstrap}/mnt"
+        for sub in ("dev/pts", "dev/shm", "dev", "proc", "sys", "run", "tmp"):
+            self.assertLess(lines.index(f"{disk}/{sub}"), lines.index(disk))
+        self.assertLess(
+            lines.index(f"{disk}/sys/firmware/efi/efivars"),
+            lines.index(f"{disk}/sys"),
+        )
+
     def test_x86_bootstrap_binds_the_esp(self) -> None:
         mount_log = self.root / "mount.log"
         self._mount_fakes()
