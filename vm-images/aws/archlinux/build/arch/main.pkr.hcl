@@ -79,6 +79,9 @@ source "amazon-ebs" "base-build-image" {
   }
 
   ssh_username = "arch"
+  # Packer stops after a few authentication failures. Those are not covered
+  # by ssh_timeout. Keep trying while cloud-init installs the EC2 key.
+  ssh_handshake_attempts = 90
   # Remove Packer's temporary public key from authorized_keys before capture.
   ssh_clear_authorized_keys = true
 

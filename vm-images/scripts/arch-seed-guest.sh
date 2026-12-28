@@ -257,6 +257,38 @@ enable_unit() {
   ln -sfn "${rel}" "${root_mnt}/etc/systemd/system/multi-user.target.wants/${unit}"
 }
 
+# Packer logs in with the temporary EC2 key. cloud-init is what installs
+# that key for the default user. The package does not enable its units,
+# and sshd would otherwise accept connections before the key exists.
+# An early authentication failure is fatal for Packer.
+enable_cloud_init() {
+  local unit
+  log "enabling cloud-init"
+  for unit in cloud-init-local.service cloud-init-network.service cloud-config.service; do
+    if [ -e "${root_mnt}/usr/lib/systemd/system/${unit}" ] \
+      || [ -e "${root_mnt}/lib/systemd/system/${unit}" ]; then
+      enable_unit "${unit}"
+    fi
+  done
+  if [ -e "${root_mnt}/usr/lib/systemd/system/cloud-init-main.service" ] \
+    || [ -e "${root_mnt}/lib/systemd/system/cloud-init-main.service" ]; then
+    enable_unit cloud-init-main.service
+  elif [ -e "${root_mnt}/usr/lib/systemd/system/cloud-init.service" ] \
+    || [ -e "${root_mnt}/lib/systemd/system/cloud-init.service" ]; then
+    enable_unit cloud-init.service
+  else
+    log "cloud-init service not installed"
+    exit 1
+  fi
+  enable_unit cloud-final.service
+  mkdir -p "${root_mnt}/etc/systemd/system/sshd.service.d"
+  cat > "${root_mnt}/etc/systemd/system/sshd.service.d/10-after-cloud-init.conf" <<'EOF'
+[Unit]
+After=cloud-final.service
+Wants=cloud-final.service
+EOF
+}
+
 configure_common() {
   log "configuring users, boot, cloud-init, SSM"
   mount_target
@@ -347,6 +379,7 @@ EOF
   enable_unit systemd-resolved.service
   enable_unit sshd.service
   enable_unit amazon-ssm-agent.service
+  enable_cloud_init
   ln -sfn /run/systemd/resolve/stub-resolv.conf "${root_mnt}/etc/resolv.conf"
   rm -f "${root_mnt}"/etc/ssh/ssh_host_*
   rm -rf "${root_mnt}/home/arch/.ssh"
