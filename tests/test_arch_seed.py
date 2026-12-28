@@ -642,6 +642,12 @@ printf '%s\\n' "$device"
             (self.root / "guest.log").read_text(),
         )
 
+    def test_arm_replaces_the_tarball_resolv_symlink(self) -> None:
+        arm = GUEST.read_text().split("install_arm()", 1)[1].split("\nmount_target()", 1)[0]
+        remove = 'rm -f "${root_mnt}/etc/resolv.conf"'
+        copy = 'cp /etc/resolv.conf "${root_mnt}/etc/resolv.conf"'
+        self.assertLess(arm.index(remove), arm.index(copy))
+
     def test_arm_boot_uses_image_and_the_generated_initramfs(self) -> None:
         boot = self.root / "boot"
         boot.mkdir()

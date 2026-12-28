@@ -214,7 +214,10 @@ install_arm() {
   sha=$(sha256sum /tmp/alarm.tar.gz | awk '{ print $1 }')
   BOOTSTRAP_NAME="${name}@${sha:0:16}"
   log "extracting ${BOOTSTRAP_NAME}"
-  bsdtar -xpf /tmp/alarm.tar.gz -C "${root_mnt}"
+  bsdtar -xpf /tmp/alarm.tar.gz -C "${root_mnt}" >> /tmp/arch-seed.log 2>&1
+  # The tarball's resolv.conf is a symlink to a path that does not exist
+  # until systemd-resolved runs. cp follows that link and the guest exits.
+  rm -f "${root_mnt}/etc/resolv.conf"
   cp /etc/resolv.conf "${root_mnt}/etc/resolv.conf"
   mount_target
   log "pacman-key and cloud packages"
