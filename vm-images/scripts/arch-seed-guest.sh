@@ -78,6 +78,20 @@ mount_x86_esp() {
   fi
 }
 
+# Pacman looks up its cache directory in the mount table. The bootstrap is a
+# directory on the helper disk until it is bound onto itself.
+mount_x86_bootstrap() {
+  local bootstrap=$1
+  mount --bind "${bootstrap}" "${bootstrap}"
+  mount --bind "${root_mnt}" "${bootstrap}/mnt"
+  # The root bind does not carry the ESP submount. Bind that mount itself
+  # so pacstrap writes the kernel and initramfs onto the ESP.
+  mount_x86_esp "${bootstrap}"
+  mount --bind /dev "${bootstrap}/dev"
+  mount --bind /proc "${bootstrap}/proc"
+  mount --bind /sys "${bootstrap}/sys"
+}
+
 umount_x86_bootstrap() {
   local bootstrap=$1
   umount "${bootstrap}/sys" || true
@@ -85,6 +99,7 @@ umount_x86_bootstrap() {
   umount "${bootstrap}/dev" || true
   umount "${bootstrap}/mnt/boot"
   umount "${bootstrap}/mnt"
+  umount "${bootstrap}"
 }
 
 recv_key() {
@@ -119,13 +134,7 @@ install_x86() {
   [ -d "${bootstrap}" ]
   printf '%s\n' 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "${bootstrap}/etc/pacman.d/mirrorlist"
   cp /etc/resolv.conf "${bootstrap}/etc/resolv.conf"
-  mount --bind "${root_mnt}" "${bootstrap}/mnt"
-  # The root bind does not carry the ESP submount. Bind that mount itself
-  # so pacstrap writes the kernel and initramfs onto the ESP.
-  mount_x86_esp "${bootstrap}"
-  mount --bind /dev "${bootstrap}/dev"
-  mount --bind /proc "${bootstrap}/proc"
-  mount --bind /sys "${bootstrap}/sys"
+  mount_x86_bootstrap "${bootstrap}"
   log "pacstrap"
   chroot "${bootstrap}" /bin/bash -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm arch-install-scripts && pacstrap -K /mnt base linux mkinitcpio systemd openssh sudo cloud-init cloud-guest-utils curl ca-certificates tar kmod' >> /tmp/arch-seed.log 2>&1
   umount_x86_bootstrap "${bootstrap}"
