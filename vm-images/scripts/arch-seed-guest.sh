@@ -92,14 +92,37 @@ mount_x86_bootstrap() {
   mount --bind /sys "${bootstrap}/sys"
 }
 
+umount_required() {
+  local target=$1
+  if ! umount "${target}" >>"${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
+    log "umount failed: ${target}"
+    exit 1
+  fi
+}
+
 umount_x86_bootstrap() {
   local bootstrap=$1
+  local sub
   umount "${bootstrap}/sys" || true
   umount "${bootstrap}/proc" || true
   umount "${bootstrap}/dev" || true
-  umount "${bootstrap}/mnt/boot"
-  umount "${bootstrap}/mnt"
-  umount "${bootstrap}"
+  # pacstrap mounts these inside the target. A leftover child makes
+  # umount of the scratch disk exit 32.
+  for sub in \
+    sys/firmware/efi/efivars \
+    dev/pts \
+    dev/shm \
+    dev \
+    proc \
+    sys \
+    run \
+    tmp
+  do
+    umount "${bootstrap}/mnt/${sub}" >/dev/null 2>&1 || true
+  done
+  umount_required "${bootstrap}/mnt/boot"
+  umount_required "${bootstrap}/mnt"
+  umount_required "${bootstrap}"
 }
 
 recv_key() {
