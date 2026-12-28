@@ -53,6 +53,15 @@ require_generated_boot_files() {
   fi
 }
 
+# First findmnt source for a path. --target can print the same device twice
+# when -f is absent, and a bind source can carry a [/path] suffix.
+mount_source() {
+  local raw="$1"
+  raw=${raw%%$'\n'*}
+  raw=${raw%%[*}
+  printf '%s' "${raw}"
+}
+
 # mount --bind of the ext4 root hides the ESP. Bind the ESP mount point
 # into the bootstrap and refuse to continue when that mount is a different
 # filesystem.
@@ -61,8 +70,8 @@ mount_x86_esp() {
   local esp_src boot_src
   mkdir -p "${bootstrap}/mnt/boot"
   mount --bind "${root_mnt}/boot" "${bootstrap}/mnt/boot"
-  esp_src=$(findmnt -n -o SOURCE --target "${root_mnt}/boot")
-  boot_src=$(findmnt -n -o SOURCE --target "${bootstrap}/mnt/boot")
+  esp_src=$(mount_source "$(findmnt -n -f -o SOURCE --target "${root_mnt}/boot")")
+  boot_src=$(mount_source "$(findmnt -n -f -o SOURCE --target "${bootstrap}/mnt/boot")")
   if [ -z "${esp_src}" ] || [ "${esp_src}" != "${boot_src}" ]; then
     log "ESP is not mounted in the bootstrap (${esp_src:-none} vs ${boot_src:-none})"
     exit 1
