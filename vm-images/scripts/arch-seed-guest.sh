@@ -376,6 +376,10 @@ EOF
   enable_unit sshd.service
   enable_unit amazon-ssm-agent.service
   enable_cloud_init
+  # An empty machine-id makes the next boot a first boot. With a serial
+  # console, systemd-firstboot then waits for locale, timezone, hostname
+  # and a root password, and units after sysinit never start.
+  ln -sfn /dev/null "${root_mnt}/etc/systemd/system/systemd-firstboot.service"
   ln -sfn /run/systemd/resolve/stub-resolv.conf "${root_mnt}/etc/resolv.conf"
   rm -f "${root_mnt}"/etc/ssh/ssh_host_*
   rm -rf "${root_mnt}/home/arch/.ssh"

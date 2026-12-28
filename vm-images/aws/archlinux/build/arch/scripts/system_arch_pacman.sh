@@ -36,5 +36,8 @@ if ! sudo grep -q 'console=ttyS0,115200n8' "${entry}"; then
   exit 1
 fi
 sudo grep '^options ' "${entry}"
+# The capture wipe clears the machine id. Mask the wizard or the test
+# instance stops at the serial prompt and Session Manager never sees it.
+sudo systemctl mask systemd-firstboot.service
 
 echo "system_arch_pacman.sh execution completed."
