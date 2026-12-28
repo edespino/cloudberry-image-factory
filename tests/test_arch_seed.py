@@ -439,6 +439,31 @@ printf '%s\\n' "$device"
 """,
         )
 
+    def test_x86_bootstrap_is_a_mount_before_its_children(self) -> None:
+        mount_log = self.root / "mount.log"
+        self._mount_fakes()
+        bootstrap = self.root / "bootstrap"
+        (bootstrap / "mnt").mkdir(parents=True)
+        root = self.root / "root"
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{root}"',
+                    f'mount_x86_bootstrap "{bootstrap}"',
+                    f'umount_x86_bootstrap "{bootstrap}"',
+                ]
+            ),
+            MOUNT_LOG=str(mount_log),
+            ESP_MODE="same",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = mount_log.read_text().splitlines()
+        self_bind = f"--bind {bootstrap} {bootstrap}"
+        root_bind = f"--bind {root} {bootstrap}/mnt"
+        self.assertLess(lines.index(self_bind), lines.index(root_bind))
+        self.assertLess(lines.index(root_bind), lines.index(f"--bind {root}/boot {bootstrap}/mnt/boot"))
+        self.assertEqual(lines[-1], str(bootstrap))
+
     def test_x86_bootstrap_binds_the_esp(self) -> None:
         mount_log = self.root / "mount.log"
         self._mount_fakes()
