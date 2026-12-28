@@ -662,6 +662,8 @@ printf '%s\\n' "$device"
         )
         self.assertIn("BUILD_KERNEL=", guest)
         self.assertIn("KERNEL_BUILD_DIR=", guest)
+        self.assertIn('"${root_mnt}/usr/lib/modules/"*/build', guest)
+        self.assertNotIn('"-aarch64-ARCH"', guest)
         self.assertIn("linux-aarch64 linux-aarch64-headers gcc make", guest)
         self.assertIn("modules_install", guest)
         self.assertIn("timeout 1500", guest)
