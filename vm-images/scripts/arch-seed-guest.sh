@@ -258,9 +258,11 @@ enable_unit() {
 }
 
 # Packer logs in with the temporary EC2 key. cloud-init is what installs
-# that key for the default user. The package does not enable its units,
-# and sshd would otherwise accept connections before the key exists.
-# An early authentication failure is fatal for Packer.
+# that key for the default user. The package does not enable its units.
+# sshd stays in multi-user.target. Do not order it after cloud-final:
+# cloud-final is After=multi-user.target, and that order is a cycle.
+# systemd then deletes the sshd start job, so port 22 never opens.
+# Packer's handshake attempts cover the wait for the EC2 key.
 enable_cloud_init() {
   local unit
   log "enabling cloud-init"
@@ -281,12 +283,6 @@ enable_cloud_init() {
     exit 1
   fi
   enable_unit cloud-final.service
-  mkdir -p "${root_mnt}/etc/systemd/system/sshd.service.d"
-  cat > "${root_mnt}/etc/systemd/system/sshd.service.d/10-after-cloud-init.conf" <<'EOF'
-[Unit]
-After=cloud-final.service
-Wants=cloud-final.service
-EOF
 }
 
 configure_common() {

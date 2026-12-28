@@ -464,7 +464,7 @@ printf '%s\\n' "$device"
             text.index("did not come Online in Session Manager") + 400,
         )
 
-    def test_cloud_init_units_are_enabled_and_sshd_waits(self) -> None:
+    def test_cloud_init_units_are_enabled_without_an_sshd_cycle(self) -> None:
         root = self.root / "image"
         unit_dir = root / "usr/lib/systemd/system"
         unit_dir.mkdir(parents=True)
@@ -493,11 +493,10 @@ printf '%s\\n' "$device"
         ):
             self.assertTrue((wants / name).is_symlink(), name)
         self.assertFalse((wants / "cloud-init.service").exists())
-        dropin = (
-            root / "etc/systemd/system/sshd.service.d/10-after-cloud-init.conf"
-        ).read_text()
-        self.assertIn("After=cloud-final.service", dropin)
-        self.assertIn("Wants=cloud-final.service", dropin)
+        self.assertFalse(
+            (root / "etc/systemd/system/sshd.service.d/10-after-cloud-init.conf").exists()
+        )
+        self.assertNotIn("After=cloud-final.service", GUEST.read_text())
 
     def test_cloud_init_accepts_the_older_unit_name(self) -> None:
         root = self.root / "image"
