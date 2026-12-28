@@ -420,14 +420,22 @@ else:
             """#!/bin/sh
 target=
 while [ $# -gt 0 ]; do target=$1; shift; done
-if [ "$ESP_MODE" = same ]; then
-  printf '%s\\n' /dev/nvme0n1p1
+device=/dev/nvme0n1p1
+case "$target" in
+  */mnt/boot)
+    if [ "$ESP_MODE" = different ]; then
+      device=/dev/other
+    fi
+    ;;
+esac
+if [ "$ESP_MODE" = duplicate ]; then
+  case "$target" in
+    */mnt/boot) printf '%s\\n' "$device" ;;
+    *) printf '%s\\n' "$device" "$device" ;;
+  esac
   exit 0
 fi
-case "$target" in
-  */mnt/boot) printf '%s\\n' /dev/other ;;
-  *) printf '%s\\n' /dev/nvme0n1p1 ;;
-esac
+printf '%s\\n' "$device"
 """,
         )
 
@@ -452,6 +460,23 @@ esac
         lines = mount_log.read_text().splitlines()
         self.assertIn(f"--bind {root}/boot {bootstrap}/mnt/boot", lines)
         self.assertLess(lines.index(f"{bootstrap}/mnt/boot"), lines.index(f"{bootstrap}/mnt"))
+
+    def test_x86_bootstrap_accepts_a_repeated_esp_source(self) -> None:
+        self._mount_fakes()
+        bootstrap = self.root / "bootstrap"
+        (bootstrap / "mnt").mkdir(parents=True)
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root / "root"}"',
+                    f'mount_x86_esp "{bootstrap}"',
+                ]
+            ),
+            MOUNT_LOG=str(self.root / "mount.log"),
+            ESP_MODE="duplicate",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("findmnt -n -f -o SOURCE", GUEST.read_text())
 
     def test_x86_bootstrap_refuses_a_different_esp_mount(self) -> None:
         self._mount_fakes()
