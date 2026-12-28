@@ -481,12 +481,7 @@ printf '%s\\n' "$device"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = mount_log.read_text().splitlines()
         disk = f"{bootstrap}/mnt"
-        for sub in ("dev/pts", "dev/shm", "dev", "proc", "sys", "run", "tmp"):
-            self.assertLess(lines.index(f"{disk}/{sub}"), lines.index(disk))
-        self.assertLess(
-            lines.index(f"{disk}/sys/firmware/efi/efivars"),
-            lines.index(f"{disk}/sys"),
-        )
+        self.assertLess(lines.index(f"-R {disk}"), lines.index(str(bootstrap)))
 
     def test_x86_bootstrap_binds_the_esp(self) -> None:
         mount_log = self.root / "mount.log"
@@ -508,7 +503,7 @@ printf '%s\\n' "$device"
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = mount_log.read_text().splitlines()
         self.assertIn(f"--bind {root}/boot {bootstrap}/mnt/boot", lines)
-        self.assertLess(lines.index(f"{bootstrap}/mnt/boot"), lines.index(f"{bootstrap}/mnt"))
+        self.assertIn(f"-R {bootstrap}/mnt", lines)
 
     def test_x86_bootstrap_accepts_a_repeated_esp_source(self) -> None:
         self._mount_fakes()
