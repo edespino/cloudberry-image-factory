@@ -439,6 +439,76 @@ printf '%s\\n' "$device"
 """,
         )
 
+    def test_cloud_init_units_are_enabled_and_sshd_waits(self) -> None:
+        root = self.root / "image"
+        unit_dir = root / "usr/lib/systemd/system"
+        unit_dir.mkdir(parents=True)
+        for name in (
+            "cloud-init-local.service",
+            "cloud-init-main.service",
+            "cloud-config.service",
+            "cloud-final.service",
+        ):
+            (unit_dir / name).write_text("[Unit]\n")
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{root}"',
+                    "enable_cloud_init",
+                ]
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        wants = root / "etc/systemd/system/multi-user.target.wants"
+        for name in (
+            "cloud-init-local.service",
+            "cloud-init-main.service",
+            "cloud-config.service",
+            "cloud-final.service",
+        ):
+            self.assertTrue((wants / name).is_symlink(), name)
+        self.assertFalse((wants / "cloud-init.service").exists())
+        dropin = (
+            root / "etc/systemd/system/sshd.service.d/10-after-cloud-init.conf"
+        ).read_text()
+        self.assertIn("After=cloud-final.service", dropin)
+        self.assertIn("Wants=cloud-final.service", dropin)
+
+    def test_cloud_init_accepts_the_older_unit_name(self) -> None:
+        root = self.root / "image"
+        unit_dir = root / "usr/lib/systemd/system"
+        unit_dir.mkdir(parents=True)
+        for name in ("cloud-init.service", "cloud-final.service"):
+            (unit_dir / name).write_text("[Unit]\n")
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{root}"',
+                    "enable_cloud_init",
+                ]
+            )
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        wants = root / "etc/systemd/system/multi-user.target.wants"
+        self.assertTrue((wants / "cloud-init.service").is_symlink())
+        self.assertFalse((wants / "cloud-init-main.service").exists())
+
+    def test_cloud_init_refuses_a_root_without_the_service(self) -> None:
+        root = self.root / "image"
+        unit_dir = root / "usr/lib/systemd/system"
+        unit_dir.mkdir(parents=True)
+        (unit_dir / "cloud-final.service").write_text("[Unit]\n")
+        result = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{root}"',
+                    "enable_cloud_init",
+                ]
+            )
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cloud-init service not installed", result.stderr)
+
     def test_x86_bootstrap_is_a_mount_before_its_children(self) -> None:
         mount_log = self.root / "mount.log"
         self._mount_fakes()
