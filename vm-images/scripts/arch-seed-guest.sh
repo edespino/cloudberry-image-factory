@@ -205,16 +205,25 @@ install_x86() {
 # and its headers. The two packages are upgraded together so the headers
 # match the kernel the module is built for.
 install_arm_ena() {
-  local pkg kver build src
+  local kver build src modules
   log "installing linux-aarch64 headers and the pinned ENA driver"
   chroot "${root_mnt}" /bin/bash -c 'pacman -Sy --noconfirm --needed linux-aarch64 linux-aarch64-headers gcc make' >> /tmp/arch-seed.log 2>&1
-  pkg=$(chroot "${root_mnt}" pacman -Q linux-aarch64 | awk '{ print $2 }')
-  kver="${pkg}-aarch64-ARCH"
-  build="/usr/lib/modules/${kver}/build"
-  if [ ! -d "${root_mnt}${build}" ]; then
-    log "linux-aarch64 headers missing for ${kver}"
+  # pacman -Q prints 7.4-4. The modules directory is 7.4.0-4-aarch64-ARCH.
+  # The headers package is the build directory, so use that name.
+  kver=""
+  for modules in "${root_mnt}/usr/lib/modules/"*/build; do
+    [ -d "${modules}" ] || continue
+    if [ -n "${kver}" ]; then
+      log "more than one linux-aarch64 build tree"
+      exit 1
+    fi
+    kver=$(basename "$(dirname "${modules}")")
+  done
+  if [ -z "${kver}" ]; then
+    log "linux-aarch64 headers missing"
     exit 1
   fi
+  build="/usr/lib/modules/${kver}/build"
   curl -fsSL -o /tmp/ena.tar.gz "https://github.com/amzn/amzn-drivers/archive/refs/tags/ena_linux_3.0.0.tar.gz"
   printf '%s  %s\n' "0003036caf093e3c871d0bb07a75c5d2611d5f3ead921efa1a68fedaf740c058" /tmp/ena.tar.gz | sha256sum -c -
   rm -rf "${root_mnt}/usr/src/amzn-drivers-ena_linux_3.0.0"
