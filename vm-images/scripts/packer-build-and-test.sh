@@ -797,6 +797,10 @@ for ((i=1; i<=40; i++)); do
   fi
   if [ "$i" -eq 40 ]; then
     echo "${INSTANCE_ID} did not come Online in Session Manager. Exiting."
+    echo "--- console ${INSTANCE_ID} ---"
+    aws ec2 get-console-output --instance-id "${INSTANCE_ID}" --latest \
+      --output text --query Output --region "${REGION}" || true
+    echo "--- console end ---"
     error_handler
   fi
   echo "Not Online yet (${ping_status:-unregistered}). Retry $i/40..."
