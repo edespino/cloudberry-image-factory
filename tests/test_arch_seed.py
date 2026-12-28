@@ -452,6 +452,9 @@ printf '%s\\n' "$device"
             with self.subTest(os_name=os_name):
                 self.assertIn("console=ttyS0,115200n8", script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
+                self.assertIn('sudo test -f "${entry}"', script)
+                self.assertIn("serial console was not added", script)
+                self.assertNotIn('[ -f "${entry}" ]', script)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
