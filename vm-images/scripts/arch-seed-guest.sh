@@ -101,15 +101,58 @@ umount_logged() {
   fi
 }
 
+# pacman-key and pacstrap -K leave gpg-agent running with the scratch disk
+# open. umount then reports "target is busy" even with -R.
+release_mount() {
+  local target=$1
+  local proc pid dest link
+  log "releasing holders of ${target}"
+  for proc in /proc/[0-9]*; do
+    [ -d "${proc}" ] || continue
+    pid=${proc#/proc/}
+    [ "${pid}" = "$$" ] && continue
+    dest=$(readlink "${proc}/cwd" 2>/dev/null || true)
+    case "${dest}" in
+      "${target}"|"${target}"/*) kill "${pid}" 2>/dev/null || true; continue ;;
+    esac
+    dest=$(readlink "${proc}/root" 2>/dev/null || true)
+    case "${dest}" in
+      "${target}"|"${target}"/*) kill "${pid}" 2>/dev/null || true; continue ;;
+    esac
+    for link in "${proc}/fd"/*; do
+      [ -e "${link}" ] || continue
+      dest=$(readlink "${link}" 2>/dev/null || true)
+      case "${dest}" in
+        "${target}"|"${target}"/*)
+          kill "${pid}" 2>/dev/null || true
+          break
+          ;;
+      esac
+    done
+  done
+  sync
+}
+
+# Detach one mount. -R drops children. If a holder survives, -l detaches
+# this view. The scratch disk stays mounted at its own mount point.
+umount_disk() {
+  local target=$1
+  release_mount "${target}"
+  if umount -R "${target}" >>"${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
+    return 0
+  fi
+  log "umount -R failed for ${target}, detaching"
+  release_mount "${target}"
+  umount_logged "${target}" -l
+}
+
 umount_x86_bootstrap() {
   local bootstrap=$1
   umount "${bootstrap}/sys" || true
   umount "${bootstrap}/proc" || true
   umount "${bootstrap}/dev" || true
-  # -R unmounts the scratch disk and every child under it. A plain umount
-  # of sys fails while a cgroup mount is still there, and the disk stays busy.
-  umount_logged "${bootstrap}/mnt" -R
-  umount_logged "${bootstrap}"
+  umount_disk "${bootstrap}/mnt"
+  umount_disk "${bootstrap}"
 }
 
 recv_key() {
