@@ -199,6 +199,40 @@ install_x86() {
   efi_name=BOOTX64.EFI
 }
 
+# Arch Linux ARM does not set CONFIG_ENA_ETHERNET. A Graviton guest has
+# no network until this out-of-tree driver is installed. uname -r inside
+# the chroot is the helper kernel, so the build names the ALARM kernel
+# and its headers. The two packages are upgraded together so the headers
+# match the kernel the module is built for.
+install_arm_ena() {
+  local pkg kver build src
+  log "installing linux-aarch64 headers and the pinned ENA driver"
+  chroot "${root_mnt}" /bin/bash -c 'pacman -Sy --noconfirm --needed linux-aarch64 linux-aarch64-headers gcc make' >> /tmp/arch-seed.log 2>&1
+  pkg=$(chroot "${root_mnt}" pacman -Q linux-aarch64 | awk '{ print $2 }')
+  kver="${pkg}-aarch64-ARCH"
+  build="/usr/lib/modules/${kver}/build"
+  if [ ! -d "${root_mnt}${build}" ]; then
+    log "linux-aarch64 headers missing for ${kver}"
+    exit 1
+  fi
+  curl -fsSL -o /tmp/ena.tar.gz "https://github.com/amzn/amzn-drivers/archive/refs/tags/ena_linux_3.0.0.tar.gz"
+  printf '%s  %s\n' "0003036caf093e3c871d0bb07a75c5d2611d5f3ead921efa1a68fedaf740c058" /tmp/ena.tar.gz | sha256sum -c -
+  rm -rf "${root_mnt}/usr/src/amzn-drivers-ena_linux_3.0.0"
+  mkdir -p "${root_mnt}/usr/src"
+  tar -C "${root_mnt}/usr/src" -xzf /tmp/ena.tar.gz
+  src="/usr/src/amzn-drivers-ena_linux_3.0.0/kernel/linux/ena"
+  # Parent polls stay InProgress while make runs, so a stuck compile
+  # does not look idle from the outside. Give up here instead.
+  timeout 1500 chroot "${root_mnt}" /bin/bash -c "cd '${src}' && make BUILD_KERNEL='${kver}' KERNEL_BUILD_DIR='${build}' && make -C '${build}' M='${src}' modules_install" >> /tmp/arch-seed.log 2>&1
+  rm -rf "${root_mnt}/usr/src/amzn-drivers-ena_linux_3.0.0"
+  if ! chroot "${root_mnt}" modinfo -k "${kver}" ena >/dev/null; then
+    log "ena module was not installed"
+    exit 1
+  fi
+  chroot "${root_mnt}" /bin/bash -c 'pacman -Rns --noconfirm gcc make linux-aarch64-headers' >> /tmp/arch-seed.log 2>&1 \
+    || log "build packages left installed"
+}
+
 install_arm() {
   local sha name
   log "downloading Arch Linux ARM generic tarball"
@@ -230,6 +264,7 @@ install_arm() {
     exit 1
   fi
   rm -rf "${root_mnt}/home/alarm"
+  install_arm_ena
   select_arm_boot
 }
 
@@ -321,12 +356,20 @@ system_info:
     shell: /bin/bash
 EOF
   mkdir -p "${root_mnt}/etc/mkinitcpio.conf.d"
-  # The x86 kernel ships ena as a module. The Arch Linux ARM kernel builds
-  # it in, and mkinitcpio exits when a named module file is absent.
+  # The x86 kernel ships ena as a module. Arch Linux ARM does not.
+  # install_arm_ena places the out-of-tree ko under extra/. mkinitcpio
+  # exits when a named module file is absent, so ena is listed only
+  # when that file exists.
   ec2_modules="nvme nvme-core"
   for ko in \
     "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko \
-    "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko.*
+    "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko.* \
+    "${root_mnt}/usr/lib/modules/"*/extra/ena.ko \
+    "${root_mnt}/usr/lib/modules/"*/extra/ena.ko.* \
+    "${root_mnt}/usr/lib/modules/"*/extra/ena/ena.ko \
+    "${root_mnt}/usr/lib/modules/"*/extra/ena/ena.ko.* \
+    "${root_mnt}/usr/lib/modules/"*/updates/ena.ko \
+    "${root_mnt}/usr/lib/modules/"*/updates/ena.ko.*
   do
     if [ -e "${ko}" ]; then
       ec2_modules="${ec2_modules} ena"

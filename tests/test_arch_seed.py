@@ -645,9 +645,27 @@ printf '%s\\n' "$device"
     def test_ena_is_added_to_the_initramfs_only_when_the_module_file_exists(self) -> None:
         guest = GUEST.read_text()
         self.assertIn("ena.ko", guest)
+        self.assertIn("extra/ena.ko", guest)
         self.assertIn("MODULES=(${ec2_modules})", guest)
         self.assertNotIn("MODULES=(nvme nvme-core ena)", guest)
         self.assertIn("ena is not built in and not a module", guest)
+        self.assertNotIn("builds it in", guest)
+
+    def test_arm_builds_the_pinned_ena_driver(self) -> None:
+        guest = GUEST.read_text()
+        arm = guest.split("install_arm() {", 1)[1].split("\nmount_target() {", 1)[0]
+        self.assertLess(arm.index("install_arm_ena"), arm.index("select_arm_boot"))
+        self.assertIn("ena_linux_3.0.0", guest)
+        self.assertIn(
+            "0003036caf093e3c871d0bb07a75c5d2611d5f3ead921efa1a68fedaf740c058",
+            guest,
+        )
+        self.assertIn("BUILD_KERNEL=", guest)
+        self.assertIn("KERNEL_BUILD_DIR=", guest)
+        self.assertIn("linux-aarch64 linux-aarch64-headers gcc make", guest)
+        self.assertIn("modules_install", guest)
+        self.assertIn("timeout 1500", guest)
+        self.assertIn("ena module was not installed", guest)
 
     def test_arm_replaces_the_tarball_resolv_symlink(self) -> None:
         arm = GUEST.read_text().split("install_arm()", 1)[1].split("\nmount_target()", 1)[0]
