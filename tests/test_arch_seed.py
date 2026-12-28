@@ -454,7 +454,12 @@ printf '%s\\n' "$device"
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
                 self.assertIn("serial console was not added", script)
+                self.assertIn("systemctl mask systemd-firstboot.service", script)
                 self.assertNotIn('[ -f "${entry}" ]', script)
+        self.assertIn(
+            'ln -sfn /dev/null "${root_mnt}/etc/systemd/system/systemd-firstboot.service"',
+            guest,
+        )
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
