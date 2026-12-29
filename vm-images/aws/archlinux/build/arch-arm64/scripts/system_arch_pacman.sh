@@ -211,9 +211,21 @@ load_loader_entry() {
     echo "boot entry unreadable: ${entry}" >&2
     exit 1
   fi
-  # Command substitution drops trailing newlines. The sentinel keeps them.
-  text=$(cat "${body}"; printf x)
+  # Command substitution drops trailing newlines. The sentinel keeps
+  # them, and the substitution status stays the cat status. A later
+  # successful printf must not hide a short read.
+  read_status=0
+  text=$(
+    cat "${body}"
+    status=$?
+    printf x
+    exit "${status}"
+  ) || read_status=$?
   rm -f "${body}"
+  if [ "${read_status}" -ne 0 ]; then
+    echo "boot entry unreadable: ${entry}" >&2
+    exit 1
+  fi
   text=${text%x}
   rest=${text}
   current=
@@ -238,7 +250,7 @@ load_loader_entry() {
 }
 
 write_loader_line() {
-  local line_file new_line staged
+  local line_file new_line staged line_status
   line_file=$(mktemp)
   printf '%s\n' "${loader_line}" > "${line_file}"
   if [ "${outer_quote}" = '"' ]; then
@@ -248,8 +260,13 @@ write_loader_line() {
   else
     sudo sed -i 's/^[[:blank:]]*options[[:blank:]][[:blank:]]*/options console=ttyS0,115200n8 /' "${line_file}"
   fi
-  new_line=$(cat "${line_file}")
+  line_status=0
+  new_line=$(cat "${line_file}") || line_status=$?
   rm -f "${line_file}"
+  if [ "${line_status}" -ne 0 ]; then
+    echo "boot entry update failed: ${entry}" >&2
+    exit 1
+  fi
   # A partial write of the live file would truncate the boot entry.
   # Each update has its own sibling, renamed only after the write succeeds.
   staged=$(sudo mktemp "${entry}.XXXXXX")
