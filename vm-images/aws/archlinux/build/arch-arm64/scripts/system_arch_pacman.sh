@@ -62,9 +62,10 @@ note_loader_arg() {
 }
 
 # systemd-boot ends a line at CR or LF, trims spaces and tabs, then
-# drops one matching quote when that quote wraps the whole options
-# value. The quote may be double or single. outer_quote keeps that
-# character so an inserted token stays inside the pair.
+# drops one matching double quote when that quote wraps the whole
+# options value. systemd-boot 260 and newer also drops a matching
+# single quote. loader_single_quote records that. An inserted token
+# stays inside the pair the loader removes.
 prepare_loader_cmdline() {
   local line char last mark
   line=$1
@@ -100,7 +101,11 @@ prepare_loader_cmdline() {
   if [ -n "${line}" ]; then
     char=${line%"${line#?}"}
     last=${line#"${line%?}"}
-    if [ "${char}" = "${last}" ] && { [ "${char}" = '"' ] || [ "${char}" = "'" ]; }; then
+    if [ "${char}" = "${last}" ] && [ "${char}" = '"' ]; then
+      outer_quote=${char}
+      line=${line#?}
+      line=${line%?}
+    elif [ "${loader_single_quote:-0}" -eq 1 ] && [ "${char}" = "${last}" ] && [ "${char}" = "'" ]; then
       outer_quote=${char}
       line=${line#?}
       line=${line%?}
@@ -168,6 +173,108 @@ kernel_field_break() {
   return 1
 }
 
+# systemd-boot converts the entry from UTF-8 to UCS-2 and drops a
+# sequence that is invalid, short, non-canonical, or outside the kept
+# ranges. A dropped byte would glue the fields around it. Canonical
+# bytes in the kept ranges, including the C2 A0 nonbreaking space, are
+# unchanged. Return 0 when the conversion would change the bytes.
+loader_encoding_changes() {
+  local path bytes status b n1 n2
+  path=$1
+  status=0
+  bytes=$(od -An -tu1 -v "${path}") || status=$?
+  if [ "${status}" -ne 0 ]; then
+    return 0
+  fi
+  set -- ${bytes}
+  while [ $# -gt 0 ]; do
+    b=$1
+    shift
+    if [ "${b}" -lt 128 ]; then
+      continue
+    fi
+    if [ "${b}" -ge 194 ] && [ "${b}" -le 223 ]; then
+      if [ $# -lt 1 ]; then
+        return 0
+      fi
+      n1=$1
+      shift
+      if [ "${n1}" -lt 128 ] || [ "${n1}" -gt 191 ]; then
+        return 0
+      fi
+      continue
+    fi
+    if [ "${b}" -ge 224 ] && [ "${b}" -le 239 ]; then
+      if [ $# -lt 2 ]; then
+        return 0
+      fi
+      n1=$1
+      shift
+      n2=$1
+      shift
+      if [ "${n2}" -lt 128 ] || [ "${n2}" -gt 191 ]; then
+        return 0
+      fi
+      if [ "${b}" -eq 224 ]; then
+        if [ "${n1}" -lt 160 ] || [ "${n1}" -gt 191 ]; then
+          return 0
+        fi
+      elif [ "${b}" -eq 237 ]; then
+        if [ "${n1}" -lt 128 ] || [ "${n1}" -gt 159 ]; then
+          return 0
+        fi
+      else
+        if [ "${n1}" -lt 128 ] || [ "${n1}" -gt 191 ]; then
+          return 0
+        fi
+      fi
+      continue
+    fi
+    return 0
+  done
+  return 1
+}
+
+# v259 unquotes only a double quote. v260 unquotes a matching double
+# or single quote. bootctl reports the systemd that owns the loader.
+# An unknown version keeps single quotes literal, so an inserted token
+# cannot become a parameter whose name starts with a quote.
+note_loader_quote_mode() {
+  local ver text
+  if [ "${loader_quote_mode_set:-0}" -eq 1 ]; then
+    return 0
+  fi
+  loader_quote_mode_set=1
+  loader_single_quote=0
+  ver=${ARCH_SYSTEMD_VERSION-}
+  if [ -z "${ver}" ]; then
+    text=$(sudo bootctl --version 2>/dev/null || true)
+    ver=$(printf '%s\n' "${text}" | awk 'NR == 1 && $1 == "systemd" { print $2; exit }')
+  fi
+  ver=${ver%%[!0-9]*}
+  case "${ver}" in
+    ""|*[!0-9]*)
+      loader_single_quote=0
+      ;;
+    *)
+      if [ "${ver}" -ge 260 ]; then
+        loader_single_quote=1
+      else
+        loader_single_quote=0
+      fi
+      ;;
+  esac
+}
+
+remove_staged_loader() {
+  local path
+  path=${staged:-}
+  staged=
+  if [ -n "${path}" ]; then
+    sudo rm -f "${path}" || true
+  fi
+}
+
 # A CR is a line boundary, same as LF. An empty line between CR and LF
 # is the CRLF pair and is not a directive. The first options line is
 # kept with the bytes around it so an edit does not rewrite the rest.
@@ -222,6 +329,11 @@ load_loader_entry() {
     echo "boot entry contains a NUL: ${entry}" >&2
     exit 1
   fi
+  if loader_encoding_changes "${body}"; then
+    rm -f "${body}"
+    echo "boot entry encoding changes: ${entry}" >&2
+    exit 1
+  fi
   # Command substitution drops trailing newlines. The sentinel keeps
   # them, and the substitution status stays the cat status. A later
   # successful printf must not hide a short read.
@@ -261,7 +373,7 @@ load_loader_entry() {
 }
 
 write_loader_line() {
-  local line_file new_line staged line_status
+  local line_file new_line line_status live verify_state verify_value
   line_file=$(mktemp)
   printf '%s\n' "${loader_line}" > "${line_file}"
   if [ "${outer_quote}" = '"' ]; then
@@ -279,18 +391,34 @@ write_loader_line() {
     exit 1
   fi
   # A partial write of the live file would truncate the boot entry.
-  # Each update has its own sibling, renamed only after the write succeeds.
+  # The sibling is classified before it replaces the live file.
   staged=$(sudo mktemp "${entry}.XXXXXX")
+  trap remove_staged_loader EXIT
   if ! printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${staged}" >/dev/null; then
-    sudo rm -f "${staged}"
     echo "boot entry update failed: ${entry}" >&2
     exit 1
   fi
+  live=${entry}
+  entry=${staged}
+  verify_state=$(mktemp)
+  classify_loader_console > "${verify_state}"
+  line_status=0
+  verify_value=$(cat "${verify_state}") || line_status=$?
+  rm -f "${verify_state}"
+  entry=${live}
+  if [ "${line_status}" -ne 0 ] || [ "${verify_value}" != ok ]; then
+    echo "serial console was not added to ${entry}"
+    sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" || true
+    exit 1
+  fi
   sudo mv -f "${staged}" "${entry}"
+  staged=
+  trap - EXIT
 }
 
 classify_loader_console() {
   # systemd-boot strips leading whitespace and still reads the line.
+  note_loader_quote_mode
   load_loader_entry
   if [ "${options_count}" -ne 1 ]; then
     echo many
@@ -409,6 +537,7 @@ if ! sudo test -f "${entry}"; then
   exit 1
 fi
 # classify prints its state. Run it in this shell so outer_quote survives.
+loader_replaced=0
 console_state=$(mktemp)
 classify_loader_console > "${console_state}"
 case "$(cat "${console_state}")" in
@@ -416,6 +545,7 @@ case "$(cat "${console_state}")" in
     ;;
   missing)
     write_loader_line
+    loader_replaced=1
     ;;
   bad)
     rm -f "${console_state}"
@@ -429,12 +559,16 @@ case "$(cat "${console_state}")" in
     exit 1
     ;;
 esac
-classify_loader_console > "${console_state}"
-if [ "$(cat "${console_state}")" != ok ]; then
-  rm -f "${console_state}"
-  echo "serial console was not added to ${entry}"
-  sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" || true
-  exit 1
+# The sibling was classified before the rename. Reading the live file
+# again here would make a short read follow the replace.
+if [ "${loader_replaced}" -eq 0 ]; then
+  classify_loader_console > "${console_state}"
+  if [ "$(cat "${console_state}")" != ok ]; then
+    rm -f "${console_state}"
+    echo "serial console was not added to ${entry}"
+    sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" || true
+    exit 1
+  fi
 fi
 rm -f "${console_state}"
 # The selected directive may sit after a CR. An LF grep would miss it
