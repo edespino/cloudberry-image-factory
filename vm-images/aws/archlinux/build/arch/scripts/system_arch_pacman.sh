@@ -157,10 +157,11 @@ loader_options_directive() {
   return 1
 }
 
-# Linux isspace: space, tab, newline, vertical tab, form feed, carriage return.
+# Linux isspace: space, tab, newline, vertical tab, form feed, carriage
+# return, and the 0xA0 byte.
 kernel_field_break() {
   case "$1" in
-    " "|$'\t'|$'\n'|$'\v'|$'\f'|$'\r')
+    " "|$'\t'|$'\n'|$'\v'|$'\f'|$'\r'|$'\240')
       return 0
       ;;
   esac
@@ -201,6 +202,9 @@ note_loader_line() {
 
 load_loader_entry() {
   local text rest char current body read_status
+  # Byte scan. A UTF-8 locale would hide the 0xA0 byte inside U+00A0.
+  LC_ALL=C
+  export LC_ALL
   body=$(mktemp)
   read_status=0
   sudo cat "${entry}" > "${body}" || read_status=$?
@@ -209,6 +213,13 @@ load_loader_entry() {
     # classify redirects stdout into the state file. The read error has
     # to reach the caller, and the partial body must not be parsed.
     echo "boot entry unreadable: ${entry}" >&2
+    exit 1
+  fi
+  # Command substitution drops NUL bytes. systemd-boot stops at one,
+  # so the entry is rejected before that read.
+  if ! cmp -s "${body}" <(tr -d '\000' < "${body}"); then
+    rm -f "${body}"
+    echo "boot entry contains a NUL: ${entry}" >&2
     exit 1
   fi
   # Command substitution drops trailing newlines. The sentinel keeps
