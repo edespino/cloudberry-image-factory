@@ -516,8 +516,10 @@ printf '%s\\n' "$device"
         )
 
     def test_serial_console_is_an_options_field(self) -> None:
-        # sed -i with no backup suffix is GNU sed. macOS uses the
-        # Homebrew binary. Ubuntu CI has GNU sed on PATH.
+        # sed -i with no backup suffix is GNU sed. The Arch guest has
+        # GNU sed. Ubuntu CI does too. Homebrew GNU sed is used when
+        # that file exists. A BSD sed, including /usr/bin/sed on macOS,
+        # needs an empty -i suffix or the substitute is unterminated.
         homebrew_sed = Path("/opt/homebrew/opt/gnu-sed/libexec/gnubin/sed")
         gsed = str(homebrew_sed) if homebrew_sed.is_file() else "sed"
         self._executable(
@@ -543,7 +545,15 @@ printf '%s\\n' "$device"
                     "    exit 0",
                     "    ;;",
                     "  sed)",
-                    f'    exec "{gsed}" "$@"',
+                    f'    bin="${{ARCH_FIXTURE_SED:-{gsed}}}"',
+                    '    if "$bin" --version >/dev/null 2>&1; then',
+                    '      exec "$bin" "$@"',
+                    "    fi",
+                    '    if [ "$1" = "-i" ]; then',
+                    "      shift",
+                    """      exec "$bin" -i '' "$@" """,
+                    "    fi",
+                    '    exec "$bin" "$@"',
                     "    ;;",
                     "  *)",
                     '    exec "$cmd" "$@"',
@@ -852,6 +862,23 @@ printf '%s\\n' "$device"
                 self.assertNotEqual(dash_bad.returncode, 0)
                 self.assertIn("serial console token is not", dash_bad.stdout + dash_bad.stderr)
                 self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="bsd-sed"):
+                if not Path("/usr/bin/sed").is_file():
+                    continue
+                entry = self.root / f"{os_name}-bsd-sed.conf"
+                entry.write_text("options rw\n")
+                bsd = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_FIXTURE_SED="/usr/bin/sed",
+                    ),
+                )
+                self.assertEqual(bsd.returncode, 0, bsd.stdout + bsd.stderr)
+                self.assertEqual(entry.read_text().split()[1], token)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
