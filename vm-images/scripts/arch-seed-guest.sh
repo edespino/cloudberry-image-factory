@@ -269,8 +269,23 @@ install_arm_ena() {
     log "ena module was not installed"
     exit 1
   fi
-  chroot "${root_mnt}" /bin/bash -c 'pacman -Rns --noconfirm gcc make linux-aarch64-headers' >> /tmp/arch-seed.log 2>&1 \
-    || log "build packages left installed"
+  remove_arm_build_packages
+}
+
+# gcc, make, and the headers are build tools. A removal failure must
+# not leave them in the captured image.
+remove_arm_build_packages() {
+  local pkg
+  if ! chroot "${root_mnt}" /bin/bash -c 'pacman -Rns --noconfirm gcc make linux-aarch64-headers' >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
+    log "build packages were not removed"
+    exit 1
+  fi
+  for pkg in gcc make linux-aarch64-headers; do
+    if chroot "${root_mnt}" pacman -Q "${pkg}" >/dev/null 2>&1; then
+      log "build package still installed: ${pkg}"
+      exit 1
+    fi
+  done
 }
 
 install_arm() {

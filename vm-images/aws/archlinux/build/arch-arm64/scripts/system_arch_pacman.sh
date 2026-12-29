@@ -6,9 +6,13 @@ echo "Executing system_arch_pacman.sh..."
 case "$(uname -m)" in
   x86_64)
     keyring=archlinux
+    hold=""
     ;;
   aarch64|arm64)
     keyring=archlinuxarm
+    # The seed built ena for this linux-aarch64 release. A full upgrade
+    # replaces /boot/Image with a kernel that has no ena module.
+    hold=linux-aarch64
     ;;
   *)
     echo "ERROR: Unsupported architecture: $(uname -m)"
@@ -18,7 +22,34 @@ esac
 
 sudo pacman-key --init
 sudo pacman-key --populate "${keyring}"
-sudo pacman -Syu --noconfirm
+if [ -n "${hold}" ]; then
+  sudo pacman -Syu --noconfirm --ignore "${hold}"
+  kver=""
+  while IFS= read -r listed; do
+    case "${listed}" in
+      /usr/lib/modules/*/modules.dep|/lib/modules/*/modules.dep)
+        one=${listed#/usr/lib/modules/}
+        one=${one#/lib/modules/}
+        one=${one%/modules.dep}
+        if [ -n "${kver}" ] && [ "${kver}" != "${one}" ]; then
+          echo "more than one linux-aarch64 module tree" >&2
+          exit 1
+        fi
+        kver=${one}
+        ;;
+    esac
+  done < <(sudo pacman -Qlq "${hold}")
+  if [ -z "${kver}" ]; then
+    echo "linux-aarch64 module tree missing" >&2
+    exit 1
+  fi
+  if ! sudo modinfo -k "${kver}" ena >/dev/null; then
+    echo "ena missing for boot kernel ${kver}" >&2
+    exit 1
+  fi
+else
+  sudo pacman -Syu --noconfirm
+fi
 
 # The ESP is mounted at /boot with umask 0077. The build user cannot see
 # the loader entry, and a skipped edit leaves get-console-output empty.
