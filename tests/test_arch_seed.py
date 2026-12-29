@@ -811,7 +811,21 @@ printf '%s\\n' "$device"
                     "    shift",
                     '    case "$1" in',
                     "      -Qlq)",
-                    '        printf "%s\\n" "/usr/lib/modules/${FAKE_KVER}/modules.dep"',
+                    '        case "$FAKE_QLQ" in',
+                    "          ko)",
+                    '            printf "%s\\n" "/usr/lib/modules/${FAKE_KVER}/kernel/drivers/net/ethernet/amazon/ena/ena.ko"',
+                    "            ;;",
+                    "          none)",
+                    '            printf "%s\\n" "/boot/Image"',
+                    "            ;;",
+                    "          two)",
+                    '            printf "%s\\n" "/usr/lib/modules/${FAKE_KVER}/pkgbase"',
+                    '            printf "%s\\n" "/usr/lib/modules/7.9.0-1-aarch64-ARCH/pkgbase"',
+                    "            ;;",
+                    "          *)",
+                    '            printf "%s\\n" "/usr/lib/modules/${FAKE_KVER}/modules.dep"',
+                    "            ;;",
+                    "        esac",
                     "        ;;",
                     "    esac",
                     "    ;;",
@@ -856,6 +870,45 @@ printf '%s\\n' "$device"
             "ena missing for boot kernel 7.4.0-4-aarch64-ARCH",
             missing.stderr,
         )
+        owned = subprocess.run(
+            ["/bin/bash", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(
+                SUDO_LOG=str(sudo_log),
+                FAKE_KVER="7.4.0-4-aarch64-ARCH",
+                FAKE_QLQ="ko",
+            ),
+        )
+        self.assertEqual(owned.returncode, 0, owned.stdout + owned.stderr)
+        self.assertIn("modinfo -k 7.4.0-4-aarch64-ARCH ena", sudo_log.read_text())
+        absent = subprocess.run(
+            ["/bin/bash", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(
+                SUDO_LOG=str(sudo_log),
+                FAKE_KVER="7.4.0-4-aarch64-ARCH",
+                FAKE_QLQ="none",
+            ),
+        )
+        self.assertNotEqual(absent.returncode, 0)
+        self.assertIn("linux-aarch64 module tree missing", absent.stderr)
+        doubled = subprocess.run(
+            ["/bin/bash", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(
+                SUDO_LOG=str(sudo_log),
+                FAKE_KVER="7.4.0-4-aarch64-ARCH",
+                FAKE_QLQ="two",
+            ),
+        )
+        self.assertNotEqual(doubled.returncode, 0)
+        self.assertIn("more than one linux-aarch64 module tree", doubled.stderr)
         x86 = (
             REPOSITORY
             / "vm-images/aws/archlinux/build/arch/scripts/system_arch_pacman.sh"

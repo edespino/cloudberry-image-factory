@@ -24,13 +24,18 @@ sudo pacman-key --init
 sudo pacman-key --populate "${keyring}"
 if [ -n "${hold}" ]; then
   sudo pacman -Syu --noconfirm --ignore "${hold}"
+  # depmod writes modules.dep. The package owns the module files under
+  # the release directory, not that generated file.
   kver=""
   while IFS= read -r listed; do
     case "${listed}" in
-      /usr/lib/modules/*/modules.dep|/lib/modules/*/modules.dep)
+      /usr/lib/modules/*/*|/lib/modules/*/*)
         one=${listed#/usr/lib/modules/}
         one=${one#/lib/modules/}
-        one=${one%/modules.dep}
+        one=${one%%/*}
+        if [ -z "${one}" ]; then
+          continue
+        fi
         if [ -n "${kver}" ] && [ "${kver}" != "${one}" ]; then
           echo "more than one linux-aarch64 module tree" >&2
           exit 1
