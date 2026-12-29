@@ -7,6 +7,7 @@ set -euo pipefail
 # many: the entry does not have exactly one options line.
 # Linux next_arg: a wrapping quote is not part of the value, and a
 # quote inside the parameter name stays there. A backslash is literal.
+# parse_args stops at a field that is --. Later fields go to init.
 note_loader_arg() {
   local arg quoted ends_quote param val has_eq
   arg=$1
@@ -46,6 +47,11 @@ note_loader_arg() {
       param=${param%\"}
     fi
   fi
+  # A field that is -- ends the kernel command line. Return 2 so the
+  # caller does not read fields that init receives.
+  if [ "${has_eq}" -eq 0 ] && [ "${param}" = "--" ]; then
+    return 2
+  fi
   if [ "${has_eq}" -eq 1 ] && [ "${param}" = "console" ]; then
     if [ "${val}" = "ttyS0,115200n8" ]; then
       have_console=1
@@ -80,8 +86,12 @@ classify_loader_console() {
         token=${token}${char}
         continue
       fi
-      note_loader_arg "${token}"
+      status=0
+      note_loader_arg "${token}" || status=$?
       token=
+      if [ "${status}" -eq 2 ]; then
+        break
+      fi
       continue
     fi
     if [ "${char}" = '"' ]; then
@@ -93,7 +103,8 @@ classify_loader_console() {
     fi
     token=${token}${char}
   done
-  note_loader_arg "${token}"
+  status=0
+  note_loader_arg "${token}" || status=$?
   if [ "${bad_console}" -eq 1 ]; then
     echo bad
     return

@@ -811,6 +811,47 @@ printf '%s\\n' "$device"
                 self.assertNotEqual(quoted_bad.returncode, 0)
                 self.assertIn("serial console token is not", quoted_bad.stdout + quoted_bad.stderr)
                 self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="dash-added"):
+                entry = self.root / f"{os_name}-dash-added.conf"
+                entry.write_text("options root=UUID=abc rw -- console=ttyS0,115200n8\n")
+                dash_added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(dash_added.returncode, 0, dash_added.stdout + dash_added.stderr)
+                text = entry.read_text()
+                self.assertLess(text.index(" " + token + " "), text.index(" -- "))
+                self.assertIn("-- console=ttyS0,115200n8", text)
+            with self.subTest(os_name=os_name, case="dash-kept"):
+                entry = self.root / f"{os_name}-dash-kept.conf"
+                original = "options console=ttyS0,115200n8 rw -- console=ttyS0,9600n8\n"
+                entry.write_text(original)
+                dash_kept = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(dash_kept.returncode, 0, dash_kept.stdout + dash_kept.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="dash-bad"):
+                entry = self.root / f"{os_name}-dash-bad.conf"
+                original = "options console=ttyS0,9600n8 rw -- console=ttyS0,115200n8\n"
+                entry.write_text(original)
+                dash_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(dash_bad.returncode, 0)
+                self.assertIn("serial console token is not", dash_bad.stdout + dash_bad.stderr)
+                self.assertEqual(entry.read_text(), original)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
