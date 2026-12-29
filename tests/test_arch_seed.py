@@ -668,10 +668,80 @@ printf '%s\\n' "$device"
         self.assertIn("modules_install", guest)
         self.assertIn("timeout 1500", guest)
         self.assertIn("ena module was not installed", guest)
+        ena = guest.split("install_arm_ena() {", 1)[1].split("\ninstall_arm() {", 1)[0]
+        self.assertLess(ena.index("select_arm_kver"), ena.index("BUILD_KERNEL="))
+        self.assertIn('modinfo -k "${ARM_KVER}" ena', ena)
+        self.assertNotIn("local kver", ena)
+        common = guest.split("configure_common() {", 1)[1].split("\numount_target() {", 1)[0]
+        check = common.split("select_boot_kver", 1)[1].split('modinfo -k "${kver}" ena', 1)[0]
+        self.assertNotIn("break", check)
         umount = guest.split("umount_target() {", 1)[1].split("\n# SSM", 1)[0]
         self.assertIn('umount_disk "${root_mnt}/boot"', umount)
         self.assertIn('umount_disk "${root_mnt}"', umount)
         self.assertNotIn('umount "${root_mnt}"\n', umount)
+
+    def test_arm_kver_is_the_headers_tree_not_the_older_modules_dir(self) -> None:
+        modules = self.root / "usr" / "lib" / "modules"
+        (modules / "7.1.6-1-aarch64-ARCH").mkdir(parents=True)
+        (modules / "7.4.0-4-aarch64-ARCH" / "build").mkdir(parents=True)
+        selected = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_kver",
+                    "select_boot_kver",
+                    'printf "%s %s\\n" "$ARM_KVER" "$kver"',
+                ]
+            )
+        )
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        self.assertEqual(
+            selected.stdout.strip(),
+            "7.4.0-4-aarch64-ARCH 7.4.0-4-aarch64-ARCH",
+        )
+        (modules / "7.9.0-1-aarch64-ARCH" / "build").mkdir(parents=True)
+        doubled = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_arm_kver",
+                ]
+            )
+        )
+        self.assertNotEqual(doubled.returncode, 0)
+        self.assertIn(
+            "more than one linux-aarch64 build tree",
+            (self.root / "guest.log").read_text(),
+        )
+
+    def test_x86_boot_kver_refuses_a_second_module_tree(self) -> None:
+        modules = self.root / "usr" / "lib" / "modules"
+        (modules / "6.12.1-arch1-1").mkdir(parents=True)
+        one = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_boot_kver",
+                    'printf "%s\\n" "$kver"',
+                ]
+            )
+        )
+        self.assertEqual(one.returncode, 0, one.stdout + one.stderr)
+        self.assertEqual(one.stdout.strip(), "6.12.1-arch1-1")
+        (modules / "6.6.1-arch1-1").mkdir()
+        two = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "select_boot_kver",
+                ]
+            )
+        )
+        self.assertNotEqual(two.returncode, 0)
+        self.assertIn(
+            "more than one kernel module tree",
+            (self.root / "guest.log").read_text(),
+        )
 
     def test_arm_replaces_the_tarball_resolv_symlink(self) -> None:
         arm = GUEST.read_text().split("install_arm()", 1)[1].split("\nmount_target()", 1)[0]
