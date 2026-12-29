@@ -61,13 +61,18 @@ note_loader_arg() {
   fi
 }
 
-# systemd-boot trims the line, then drops one leading quote and one
-# trailing quote when those wrap the whole options value. The kernel
-# sees the command line that remains. outer_quote stays 1 so an
-# inserted token can be placed inside that pair.
+# systemd-boot ends a line at CR or LF, trims spaces and tabs, then
+# drops one matching quote when that quote wraps the whole options
+# value. The quote may be double or single. outer_quote keeps that
+# character so an inserted token stays inside the pair.
 prepare_loader_cmdline() {
-  local line char mark
+  local line char last mark
   line=$1
+  case "${line}" in
+    *$'\r'*)
+      line=${line%%$'\r'*}
+      ;;
+  esac
   mark=$(printf '\t')
   while [ -n "${line}" ]; do
     char=${line%"${line#?}"}
@@ -91,14 +96,16 @@ prepare_loader_cmdline() {
     fi
     line=${line#?}
   done
-  outer_quote=0
-  case "${line}" in
-    \"*\")
-      outer_quote=1
-      line=${line#\"}
-      line=${line%\"}
-      ;;
-  esac
+  outer_quote=
+  if [ -n "${line}" ]; then
+    char=${line%"${line#?}"}
+    last=${line#"${line%?}"}
+    if [ "${char}" = "${last}" ] && { [ "${char}" = '"' ] || [ "${char}" = "'" ]; }; then
+      outer_quote=${char}
+      line=${line#?}
+      line=${line%?}
+    fi
+  fi
   cmdline=${line}
 }
 
@@ -193,10 +200,12 @@ case "$(cat "${console_state}")" in
   ok)
     ;;
   missing)
-    if [ "${outer_quote}" -eq 1 ]; then
-      sudo sed -i 's/^\([[:space:]]*options[[:space:]]\)"/\1"console=ttyS0,115200n8 /' "${entry}"
+    if [ "${outer_quote}" = '"' ]; then
+      sudo sed -i 's/^\([[:space:]]*options[[:space:]][[:space:]]*\)"/\1"console=ttyS0,115200n8 /' "${entry}"
+    elif [ "${outer_quote}" = "'" ]; then
+      sudo sed -i "s/^\\([[:space:]]*options[[:space:]][[:space:]]*\\)'/\\1'console=ttyS0,115200n8 /" "${entry}"
     else
-      sudo sed -i 's/^[[:space:]]*options[[:space:]]/options console=ttyS0,115200n8 /' "${entry}"
+      sudo sed -i 's/^[[:space:]]*options[[:space:]][[:space:]]*/options console=ttyS0,115200n8 /' "${entry}"
     fi
     ;;
   bad)

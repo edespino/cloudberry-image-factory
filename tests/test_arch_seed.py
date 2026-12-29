@@ -932,6 +932,107 @@ printf '%s\\n' "$device"
                     entry.read_text(),
                     '\toptions "console=ttyS0,115200n8 root=UUID=abc rw"\n',
                 )
+            with self.subTest(os_name=os_name, case="crlf-bad"):
+                entry = self.root / f"{os_name}-crlf-bad.conf"
+                original = b'options "root=UUID=abc rw console=ttyS0,9600n8"\r\n'
+                entry.write_bytes(original)
+                crlf_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(crlf_bad.returncode, 0)
+                self.assertIn("serial console token is not", crlf_bad.stdout + crlf_bad.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="crlf-added"):
+                entry = self.root / f"{os_name}-crlf-added.conf"
+                entry.write_bytes(b'options "root=UUID=abc rw"\r\n')
+                crlf_added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(crlf_added.returncode, 0, crlf_added.stdout + crlf_added.stderr)
+                self.assertEqual(
+                    entry.read_bytes(),
+                    b'options "console=ttyS0,115200n8 root=UUID=abc rw"\r\n',
+                )
+            with self.subTest(os_name=os_name, case="quoted-two-spaces"):
+                entry = self.root / f"{os_name}-quoted-two-spaces.conf"
+                entry.write_text('options  "root=UUID=abc rw"\n')
+                two_spaces = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(two_spaces.returncode, 0, two_spaces.stdout + two_spaces.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    'options  "console=ttyS0,115200n8 root=UUID=abc rw"\n',
+                )
+            with self.subTest(os_name=os_name, case="quoted-space-tab"):
+                entry = self.root / f"{os_name}-quoted-space-tab.conf"
+                entry.write_text('options \t"root=UUID=abc rw"\n')
+                space_tab = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(space_tab.returncode, 0, space_tab.stdout + space_tab.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    'options \t"console=ttyS0,115200n8 root=UUID=abc rw"\n',
+                )
+            with self.subTest(os_name=os_name, case="single-kept"):
+                entry = self.root / f"{os_name}-single-kept.conf"
+                original = "options 'root=UUID=abc rw console=ttyS0,115200n8'\n"
+                entry.write_text(original)
+                single_kept = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(single_kept.returncode, 0, single_kept.stdout + single_kept.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="single-bad"):
+                entry = self.root / f"{os_name}-single-bad.conf"
+                original = "options 'root=UUID=abc rw console=ttyS0,9600n8'\n"
+                entry.write_text(original)
+                single_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(single_bad.returncode, 0)
+                self.assertIn("serial console token is not", single_bad.stdout + single_bad.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="single-added"):
+                entry = self.root / f"{os_name}-single-added.conf"
+                entry.write_text("options 'root=UUID=abc rw'\n")
+                single_added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(single_added.returncode, 0, single_added.stdout + single_added.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    "options 'console=ttyS0,115200n8 root=UUID=abc rw'\n",
+                )
             with self.subTest(os_name=os_name, case="bsd-sed"):
                 if not Path("/usr/bin/sed").is_file():
                     continue
