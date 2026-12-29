@@ -120,7 +120,11 @@ vm.dirty_writeback_centisecs = 100
 vm.zone_reclaim_mode = 0
 EOF
 
-# Apply the sysctl settings
+# Apply the sysctl settings. Arch Linux ARM has no zone reclaim knob.
+# sysctl -p exits non-zero when a listed key is absent, so drop that line first.
+if [[ ! -e /proc/sys/vm/zone_reclaim_mode ]]; then
+  sudo sed -i '/^vm\.zone_reclaim_mode[[:space:]]*=/d' /etc/sysctl.d/90-db-sysctl.conf
+fi
 sudo sysctl -p /etc/sysctl.d/90-db-sysctl.conf
 
 sudo mkdir -p /var/crash/
