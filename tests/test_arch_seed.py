@@ -757,6 +757,60 @@ printf '%s\\n' "$device"
                 self.assertNotEqual(backslash_bad.returncode, 0)
                 self.assertIn("serial console token is not", backslash_bad.stdout + backslash_bad.stderr)
                 self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quote-name"):
+                entry = self.root / f"{os_name}-quote-name.conf"
+                entry.write_text('options rw con"sole"=ttyS0,115200n8\n')
+                quote_name = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quote_name.returncode, 0, quote_name.stdout + quote_name.stderr)
+                text = entry.read_text()
+                self.assertIn('con"sole"=ttyS0,115200n8', text)
+                self.assertEqual(text.split()[1], token)
+            with self.subTest(os_name=os_name, case="quoted-value"):
+                entry = self.root / f"{os_name}-quoted-value.conf"
+                original = 'options rw console="ttyS0,115200n8"\n'
+                entry.write_text(original)
+                quoted_value = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_value.returncode, 0, quoted_value.stdout + quoted_value.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-arg"):
+                entry = self.root / f"{os_name}-quoted-arg.conf"
+                original = 'options rw "console=ttyS0,115200n8"\n'
+                entry.write_text(original)
+                quoted_arg = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_arg.returncode, 0, quoted_arg.stdout + quoted_arg.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-bad"):
+                entry = self.root / f"{os_name}-quoted-bad.conf"
+                original = 'options rw console="ttyS0,9600n8"\n'
+                entry.write_text(original)
+                quoted_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(quoted_bad.returncode, 0)
+                self.assertIn("serial console token is not", quoted_bad.stdout + quoted_bad.stderr)
+                self.assertEqual(entry.read_text(), original)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
