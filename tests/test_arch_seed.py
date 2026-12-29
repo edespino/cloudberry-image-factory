@@ -137,6 +137,9 @@ else:
             "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN",
             "AWS_PROFILE",
+            "ARCH_SYSTEMD_VERSION",
+            "ARCH_CAT_FAIL_AFTER",
+            "ARCH_CAT_COUNT_FILE",
         ):
             env.pop(key, None)
         env["PATH"] = str(self.bin) + os.pathsep + env.get("PATH", "")
@@ -505,6 +508,13 @@ printf '%s\\n' "$device"
                 self.assertIn("^[[:space:]]*options[[:space:]]", script)
                 self.assertIn('sudo mktemp "${entry}.XXXXXX"', script)
                 self.assertIn('sudo mv -f "${staged}" "${entry}"', script)
+                write_body = script.split("write_loader_line()", 1)[1].split(
+                    "\nclassify_loader_console()", 1
+                )[0]
+                self.assertLess(
+                    write_body.index("classify_loader_console"),
+                    write_body.index('sudo mv -f "${staged}" "${entry}"'),
+                )
                 self.assertNotIn("${entry}.tmp", script)
                 self.assertNotIn('| sudo tee "${entry}"', script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
@@ -563,6 +573,19 @@ printf '%s\\n' "$device"
                     '    if [ "${ARCH_CAT_STATUS:-0}" != 0 ]; then',
                     '      printf "%s" "${ARCH_CAT_BODY:-}"',
                     '      exit "${ARCH_CAT_STATUS}"',
+                    "    fi",
+                    '    if [ -n "${ARCH_CAT_FAIL_AFTER:-}" ]; then',
+                    "      n=0",
+                    '      if [ -f "${ARCH_CAT_COUNT_FILE:-}" ]; then',
+                    '        n=$(cat "${ARCH_CAT_COUNT_FILE}")',
+                    "      fi",
+                    "      n=$((n + 1))",
+                    '      if [ -n "${ARCH_CAT_COUNT_FILE:-}" ]; then',
+                    "        printf '%s' \"$n\" > \"${ARCH_CAT_COUNT_FILE}\"",
+                    "      fi",
+                    '      if [ "$n" -gt "${ARCH_CAT_FAIL_AFTER}" ]; then',
+                    "        exit 1",
+                    "      fi",
                     "    fi",
                     '    exec /bin/cat "$@"',
                     "    ;;",
@@ -1241,7 +1264,10 @@ printf '%s\\n' "$device"
                     capture_output=True,
                     text=True,
                     check=False,
-                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="260",
+                    ),
                 )
                 self.assertEqual(single_kept.returncode, 0, single_kept.stdout + single_kept.stderr)
                 self.assertEqual(entry.read_text(), original)
@@ -1254,7 +1280,10 @@ printf '%s\\n' "$device"
                     capture_output=True,
                     text=True,
                     check=False,
-                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="260",
+                    ),
                 )
                 self.assertNotEqual(single_bad.returncode, 0)
                 self.assertIn("serial console token is not", single_bad.stdout + single_bad.stderr)
@@ -1267,13 +1296,143 @@ printf '%s\\n' "$device"
                     capture_output=True,
                     text=True,
                     check=False,
-                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="260",
+                    ),
                 )
                 self.assertEqual(single_added.returncode, 0, single_added.stdout + single_added.stderr)
                 self.assertEqual(
                     entry.read_text(),
                     "options 'console=ttyS0,115200n8 root=UUID=abc rw'\n",
                 )
+            with self.subTest(os_name=os_name, case="bare-a0"):
+                entry = self.root / f"{os_name}-bare-a0.conf"
+                original = b"options example=x\xa0console=ttyS0,115200n8\n"
+                entry.write_bytes(original)
+                bare = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(bare.returncode, 0)
+                self.assertIn("encoding changes", bare.stdout + bare.stderr)
+                self.assertNotIn("execution completed", bare.stdout)
+                self.assertEqual(entry.read_bytes(), original)
+                self.assertEqual(list(entry.parent.glob(entry.name + ".*")), [])
+            with self.subTest(os_name=os_name, case="nonbmp-dropped"):
+                entry = self.root / f"{os_name}-nonbmp-dropped.conf"
+                original = (
+                    b"options console=ttyS0,115200n8 \xf0\x9f\x98\x80"
+                    b"console=ttyS0,9600n8\n"
+                )
+                entry.write_bytes(original)
+                dropped = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(dropped.returncode, 0)
+                self.assertIn("encoding changes", dropped.stdout + dropped.stderr)
+                self.assertNotIn("execution completed", dropped.stdout)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="single-v259-added"):
+                entry = self.root / f"{os_name}-single-v259-added.conf"
+                entry.write_text("options 'root=UUID=abc rw'\n")
+                v259 = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="259",
+                    ),
+                )
+                self.assertEqual(v259.returncode, 0, v259.stdout + v259.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    "options console=ttyS0,115200n8 'root=UUID=abc rw'\n",
+                )
+            with self.subTest(os_name=os_name, case="single-v259-inside"):
+                entry = self.root / f"{os_name}-single-v259-inside.conf"
+                original_text = "options 'root=UUID=abc rw console=ttyS0,115200n8'\n"
+                entry.write_text(original_text)
+                inside = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="259",
+                    ),
+                )
+                self.assertNotEqual(inside.returncode, 0)
+                self.assertIn("serial console token is not", inside.stdout + inside.stderr)
+                self.assertEqual(entry.read_text(), original_text)
+            with self.subTest(os_name=os_name, case="single-probe-259"):
+                self._executable(
+                    "bootctl",
+                    "#!/bin/sh\nprintf '%s\\n' 'systemd 259 (259.1-1-arch)'\n",
+                )
+                entry = self.root / f"{os_name}-single-probe-259.conf"
+                entry.write_text("options 'root=UUID=abc rw'\n")
+                probed = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(probed.returncode, 0, probed.stdout + probed.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    "options console=ttyS0,115200n8 'root=UUID=abc rw'\n",
+                )
+            with self.subTest(os_name=os_name, case="verify-short-read"):
+                entry = self.root / f"{os_name}-verify-short-read.conf"
+                original = b"options root=UUID=abc rw\n"
+                entry.write_bytes(original)
+                count = self.root / f"{os_name}-cat-count"
+                failed = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_CAT_FAIL_AFTER="1",
+                        ARCH_CAT_COUNT_FILE=str(count),
+                    ),
+                )
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("boot entry unreadable", failed.stdout + failed.stderr)
+                self.assertNotIn("execution completed", failed.stdout)
+                self.assertEqual(entry.read_bytes(), original)
+                self.assertEqual(list(entry.parent.glob(entry.name + ".*")), [])
+            with self.subTest(os_name=os_name, case="verify-open-quote"):
+                entry = self.root / f"{os_name}-verify-open-quote.conf"
+                original_text = "options '\n"
+                entry.write_text(original_text)
+                opened = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_SYSTEMD_VERSION="260",
+                    ),
+                )
+                self.assertNotEqual(opened.returncode, 0)
+                self.assertIn("serial console was not added", opened.stdout + opened.stderr)
+                self.assertEqual(entry.read_text(), original_text)
+                self.assertEqual(list(entry.parent.glob(entry.name + ".*")), [])
             with self.subTest(os_name=os_name, case="bsd-sed"):
                 if not Path("/usr/bin/sed").is_file():
                     continue
