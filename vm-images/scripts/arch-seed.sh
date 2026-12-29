@@ -113,6 +113,44 @@ show_guest_log() {
   printf '%s\n' "--- guest log end ---" >&2
 }
 
+# SSM stdout and stderr are not the guest log. A failure that never
+# reaches the log file is visible only here.
+print_invocation_streams() {
+  local text
+  if [ -z "${invocation:-}" ]; then
+    return 0
+  fi
+  text=$(printf '%s' "${invocation}" | python3 -c 'import json,sys
+try:
+    doc=json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+chunks=[]
+for label in ("stderr","stdout"):
+    key="StandardErrorContent" if label=="stderr" else "StandardOutputContent"
+    body=doc.get(key) or ""
+    if not body:
+        continue
+    chunks.append("--- guest %s ---" % label)
+    chunks.append(body if body.endswith("\n") else body+"\n")
+    chunks.append("--- guest %s end ---" % label)
+sys.stdout.write("".join(line if line.endswith("\n") else line+"\n" for line in chunks))
+') || true
+  if [ -n "${text}" ]; then
+    printf '%s\n' "${text}" >&2
+  fi
+}
+
+finish_guest_failure() {
+  local label="$1"
+  local where="$2"
+  echo "Guest ${label} ${where}" >&2
+  print_invocation_streams
+  show_guest_log 400 yes
+  echo "Error: guest command ${label}" >&2
+  exit 1
+}
+
 if [ "$#" -ne 1 ]; then
   usage
   exit 2
@@ -287,6 +325,7 @@ echo "Guest command ${COMMAND_ID}"
 
 guest_status=""
 stdout=""
+invocation=""
 i=0
 while [ "${i}" -lt "${SEED_GUEST_POLLS:-120}" ]; do
   invocation=$(aws ssm get-command-invocation \
@@ -303,10 +342,7 @@ while [ "${i}" -lt "${SEED_GUEST_POLLS:-120}" ]; do
         break
         ;;
       Failed|Cancelled|TimedOut|Cancelling)
-        echo "Guest ${guest_status} poll ${i}" >&2
-        show_guest_log 400 yes
-        echo "Error: guest command ${guest_status}" >&2
-        exit 1
+        finish_guest_failure "${guest_status}" "poll ${i}"
         ;;
       InProgress|Pending|Delayed)
         echo "Guest ${guest_status} poll ${i}"
@@ -322,7 +358,9 @@ while [ "${i}" -lt "${SEED_GUEST_POLLS:-120}" ]; do
   i=$((i + 1))
   sleep "${SEED_POLL_SECONDS:-15}"
 done
-[ "${guest_status}" = "Success" ]
+if [ "${guest_status}" != "Success" ]; then
+  finish_guest_failure "timed out" "poll limit ${SEED_GUEST_POLLS:-120}"
+fi
 
 BOOTSTRAP_NAME=$(printf '%s\n' "${stdout}" | awk -F= '/^BOOTSTRAP_NAME=/ { value=$2 } END { print value }')
 if ! printf '%s\n' "${BOOTSTRAP_NAME}" | grep -Eq '^[A-Za-z0-9._@+-]+$'; then

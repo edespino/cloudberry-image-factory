@@ -232,8 +232,12 @@ else:
         self.assertIn("pacstrap: target not found", result.stderr)
         self.assertIn("guest exit 1 line 120", result.stderr)
         self.assertIn("--- guest log end ---", result.stderr)
-        self.assertNotIn("MKFS_TRANSCRIPT_MARKER", result.stdout + result.stderr)
-        self.assertNotIn("GPG_STDERR_MARKER", result.stdout + result.stderr)
+        self.assertIn("MKFS_TRANSCRIPT_MARKER", result.stderr)
+        self.assertIn("GPG_STDERR_MARKER", result.stderr)
+        self.assertLess(
+            result.stderr.index("GPG_STDERR_MARKER"),
+            result.stderr.index("--- guest log ---"),
+        )
         self.assertEqual(
             result.stderr.strip().splitlines()[-1],
             "Error: guest command Failed",
@@ -257,6 +261,24 @@ else:
         self.assertIn("installing helper tools", result.stderr)
         self.assertIn("Guest Success poll 1", result.stdout)
         self.assertIn("AMI_ID=ami-0fedcba9876543210", result.stdout)
+
+    def test_guest_poll_limit_prints_the_log_and_an_error(self) -> None:
+        result = self._run(
+            "x86_64",
+            SEED_GUEST_POLLS="2",
+            FAKE_GUEST_PENDING="9",
+            FAKE_GUEST_LOG="still installing\n",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Guest timed out poll limit 2", result.stderr)
+        self.assertIn("still installing", result.stderr)
+        self.assertIn("--- guest log ---", result.stderr)
+        self.assertEqual(
+            result.stderr.strip().splitlines()[-1],
+            "Error: guest command timed out",
+        )
+        self.assertNotIn("AMI_ID=", result.stdout)
+        self.assertIn("terminate-instances", self._operations())
 
     def test_failed_register_deletes_only_its_snapshot(self) -> None:
         result = self._run("x86_64", FAKE_REGISTER_FAILURE="1")
@@ -668,7 +690,9 @@ printf '%s\\n' "$device"
         self.assertIn("modules_install", guest)
         self.assertIn("timeout 1500", guest)
         self.assertIn("ena module was not installed", guest)
-        ena = guest.split("install_arm_ena() {", 1)[1].split("\ninstall_arm() {", 1)[0]
+        self.assertIn("remove_arm_build_packages", guest)
+        self.assertNotIn("build packages left installed", guest)
+        ena = guest.split("install_arm_ena() {", 1)[1].split("\nremove_arm_build_packages() {", 1)[0]
         self.assertLess(ena.index("select_arm_kver"), ena.index("BUILD_KERNEL="))
         self.assertIn('modinfo -k "${ARM_KVER}" ena', ena)
         self.assertNotIn("local kver", ena)
@@ -679,6 +703,136 @@ printf '%s\\n' "$device"
         self.assertIn('umount_disk "${root_mnt}/boot"', umount)
         self.assertIn('umount_disk "${root_mnt}"', umount)
         self.assertNotIn('umount "${root_mnt}"\n', umount)
+
+    def test_arm_build_packages_must_be_absent(self) -> None:
+        self._executable(
+            "chroot",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'printf "%s\\n" "$*" >> "$CHROOT_LOG"',
+                    'case "$*" in',
+                    '  *"pacman -Rns"*)',
+                    '    [ "$FAIL_REMOVE" = 1 ] && exit 1',
+                    "    exit 0",
+                    "    ;;",
+                    '  *"pacman -Q"*)',
+                    '    [ "$STILL_INSTALLED" = 1 ] && exit 0',
+                    "    exit 1",
+                    "    ;;",
+                    "esac",
+                    "exit 0",
+                    "",
+                ]
+            ),
+        )
+        kept = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            FAIL_REMOVE="1",
+        )
+        self.assertNotEqual(kept.returncode, 0)
+        self.assertIn(
+            "build packages were not removed",
+            (self.root / "guest.log").read_text(),
+        )
+        left = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            STILL_INSTALLED="1",
+        )
+        self.assertNotEqual(left.returncode, 0)
+        self.assertIn(
+            "build package still installed: gcc",
+            (self.root / "guest.log").read_text(),
+        )
+        gone = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+        )
+        self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
+
+    def test_arm_pacman_keeps_the_kernel_ena_was_built_for(self) -> None:
+        script = (
+            REPOSITORY
+            / "vm-images/aws/archlinux/build/arch-arm64/scripts/system_arch_pacman.sh"
+        )
+        self._executable(
+            "sudo",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'printf "%s\\n" "$*" >> "$SUDO_LOG"',
+                    'case "$1" in',
+                    "  pacman)",
+                    "    shift",
+                    '    case "$1" in',
+                    "      -Qlq)",
+                    '        printf "%s\\n" "/usr/lib/modules/${FAKE_KVER}/modules.dep"',
+                    "        ;;",
+                    "    esac",
+                    "    ;;",
+                    "  modinfo)",
+                    '    [ "$FAKE_MODINFO" = fail ] && exit 1',
+                    "    ;;",
+                    "esac",
+                    "exit 0",
+                    "",
+                ]
+            ),
+        )
+        self._executable("uname", "#!/bin/sh\nprintf '%s\\n' arm64\n")
+        sudo_log = self.root / "sudo.log"
+        kept = subprocess.run(
+            ["/bin/bash", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(
+                SUDO_LOG=str(sudo_log),
+                FAKE_KVER="7.4.0-4-aarch64-ARCH",
+            ),
+        )
+        self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+        logged = sudo_log.read_text()
+        self.assertIn("pacman -Syu --noconfirm --ignore linux-aarch64", logged)
+        self.assertIn("modinfo -k 7.4.0-4-aarch64-ARCH ena", logged)
+        missing = subprocess.run(
+            ["/bin/bash", str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=self._env(
+                SUDO_LOG=str(sudo_log),
+                FAKE_KVER="7.4.0-4-aarch64-ARCH",
+                FAKE_MODINFO="fail",
+            ),
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(
+            "ena missing for boot kernel 7.4.0-4-aarch64-ARCH",
+            missing.stderr,
+        )
+        x86 = (
+            REPOSITORY
+            / "vm-images/aws/archlinux/build/arch/scripts/system_arch_pacman.sh"
+        ).read_text()
+        self.assertNotIn("--ignore", x86)
 
     def test_arm_kver_is_the_headers_tree_not_the_older_modules_dir(self) -> None:
         modules = self.root / "usr" / "lib" / "modules"
