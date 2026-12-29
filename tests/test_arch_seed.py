@@ -862,6 +862,76 @@ printf '%s\\n' "$device"
                 self.assertNotEqual(dash_bad.returncode, 0)
                 self.assertIn("serial console token is not", dash_bad.stdout + dash_bad.stderr)
                 self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-line-kept"):
+                entry = self.root / f"{os_name}-quoted-line-kept.conf"
+                original = 'options "root=UUID=abc rw console=ttyS0,115200n8"\n'
+                entry.write_text(original)
+                quoted_line = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_line.returncode, 0, quoted_line.stdout + quoted_line.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-line-trim"):
+                entry = self.root / f"{os_name}-quoted-line-trim.conf"
+                original = 'options "root=UUID=abc rw console=ttyS0,115200n8"   \n'
+                entry.write_text(original)
+                quoted_trim = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_trim.returncode, 0, quoted_trim.stdout + quoted_trim.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-line-bad"):
+                entry = self.root / f"{os_name}-quoted-line-bad.conf"
+                original = 'options "root=UUID=abc rw console=ttyS0,9600n8"\n'
+                entry.write_text(original)
+                quoted_bad_line = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(quoted_bad_line.returncode, 0)
+                self.assertIn("serial console token is not", quoted_bad_line.stdout + quoted_bad_line.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted-line-added"):
+                entry = self.root / f"{os_name}-quoted-line-added.conf"
+                entry.write_text('options "root=UUID=abc rw"\n')
+                quoted_added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_added.returncode, 0, quoted_added.stdout + quoted_added.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    'options "console=ttyS0,115200n8 root=UUID=abc rw"\n',
+                )
+            with self.subTest(os_name=os_name, case="quoted-line-indent"):
+                entry = self.root / f"{os_name}-quoted-line-indent.conf"
+                entry.write_text('\toptions "root=UUID=abc rw"\n')
+                quoted_indent = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted_indent.returncode, 0, quoted_indent.stdout + quoted_indent.stderr)
+                self.assertEqual(
+                    entry.read_text(),
+                    '\toptions "console=ttyS0,115200n8 root=UUID=abc rw"\n',
+                )
             with self.subTest(os_name=os_name, case="bsd-sed"):
                 if not Path("/usr/bin/sed").is_file():
                     continue
@@ -879,6 +949,23 @@ printf '%s\\n' "$device"
                 )
                 self.assertEqual(bsd.returncode, 0, bsd.stdout + bsd.stderr)
                 self.assertEqual(entry.read_text().split()[1], token)
+                quoted = self.root / f"{os_name}-bsd-quoted.conf"
+                quoted.write_text('options "root=UUID=abc rw"\n')
+                bsd_quoted = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(quoted),
+                        ARCH_FIXTURE_SED="/usr/bin/sed",
+                    ),
+                )
+                self.assertEqual(bsd_quoted.returncode, 0, bsd_quoted.stdout + bsd_quoted.stderr)
+                self.assertEqual(
+                    quoted.read_text(),
+                    'options "console=ttyS0,115200n8 root=UUID=abc rw"\n',
+                )
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
