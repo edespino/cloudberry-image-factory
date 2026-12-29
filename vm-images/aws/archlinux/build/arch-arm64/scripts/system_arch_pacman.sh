@@ -61,6 +61,47 @@ note_loader_arg() {
   fi
 }
 
+# systemd-boot trims the line, then drops one leading quote and one
+# trailing quote when those wrap the whole options value. The kernel
+# sees the command line that remains. outer_quote stays 1 so an
+# inserted token can be placed inside that pair.
+prepare_loader_cmdline() {
+  local line char mark
+  line=$1
+  mark=$(printf '\t')
+  while [ -n "${line}" ]; do
+    char=${line%"${line#?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      break
+    fi
+    line=${line#?}
+  done
+  while [ -n "${line}" ]; do
+    char=${line#"${line%?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      break
+    fi
+    line=${line%?}
+  done
+  line=${line#options}
+  while [ -n "${line}" ]; do
+    char=${line%"${line#?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      break
+    fi
+    line=${line#?}
+  done
+  outer_quote=0
+  case "${line}" in
+    \"*\")
+      outer_quote=1
+      line=${line#\"}
+      line=${line%\"}
+      ;;
+  esac
+  cmdline=${line}
+}
+
 classify_loader_console() {
   # systemd-boot strips leading whitespace and still reads the line.
   options_count=$(sudo grep -c '^[[:space:]]*options[[:space:]]' "${entry}" || true)
@@ -72,9 +113,10 @@ classify_loader_console() {
   # A double-quoted value is one field. The kernel does not see a
   # console token that is inside those quotes. Quotes in a parameter
   # name stay in the name. A backslash is a literal character.
+  prepare_loader_cmdline "${options_line}"
   have_console=0
   bad_console=0
-  rest=${options_line}
+  rest=${cmdline}
   token=
   in_quote=0
   tab=$(printf '\t')
@@ -180,27 +222,39 @@ if ! sudo test -f "${entry}"; then
   echo "boot entry missing: ${entry}"
   exit 1
 fi
-case "$(classify_loader_console)" in
+# classify prints its state. Run it in this shell so outer_quote survives.
+console_state=$(mktemp)
+classify_loader_console > "${console_state}"
+case "$(cat "${console_state}")" in
   ok)
     ;;
   missing)
-    sudo sed -i 's/^[[:space:]]*options[[:space:]]/options console=ttyS0,115200n8 /' "${entry}"
+    if [ "${outer_quote}" -eq 1 ]; then
+      sudo sed -i 's/^\([[:space:]]*options[[:space:]]\)"/\1"console=ttyS0,115200n8 /' "${entry}"
+    else
+      sudo sed -i 's/^[[:space:]]*options[[:space:]]/options console=ttyS0,115200n8 /' "${entry}"
+    fi
     ;;
   bad)
+    rm -f "${console_state}"
     echo "serial console token is not console=ttyS0,115200n8 in ${entry}"
     sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" || true
     exit 1
     ;;
   *)
+    rm -f "${console_state}"
     echo "expected one options line in ${entry}"
     exit 1
     ;;
 esac
-if [ "$(classify_loader_console)" != ok ]; then
+classify_loader_console > "${console_state}"
+if [ "$(cat "${console_state}")" != ok ]; then
+  rm -f "${console_state}"
   echo "serial console was not added to ${entry}"
   sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" || true
   exit 1
 fi
+rm -f "${console_state}"
 sudo grep '^[[:space:]]*options[[:space:]]' "${entry}"
 # The capture wipe clears the machine id. Mask the wizard or the test
 # instance stops at the serial prompt and Session Manager never sees it.
