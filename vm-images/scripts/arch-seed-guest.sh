@@ -293,7 +293,10 @@ remove_arm_build_packages() {
       log "build package still installed: ${pkg}"
       exit 1
     fi
-    if [ "${status}" -ne 1 ] || ! grep -x -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
+    # One line, and that line only. A corrupt-database note beside the
+    # absence line means the query did not prove the package is gone.
+    query_lines=$(wc -l < "${query_err}" | tr -d ' ')
+    if [ "${status}" -ne 1 ] || [ "${query_lines}" -ne 1 ] || ! grep -x -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
       rm -f "${query_err}"
       log "could not query build package: ${pkg}"
       exit 1
