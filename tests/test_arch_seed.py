@@ -515,7 +515,10 @@ printf '%s\\n' "$device"
         )
 
     def test_serial_console_is_an_options_field(self) -> None:
-        gsed = "/opt/homebrew/opt/gnu-sed/libexec/gnubin/sed"
+        # sed -i with no backup suffix is GNU sed. macOS uses the
+        # Homebrew binary. Ubuntu CI has GNU sed on PATH.
+        homebrew_sed = Path("/opt/homebrew/opt/gnu-sed/libexec/gnubin/sed")
+        gsed = str(homebrew_sed) if homebrew_sed.is_file() else "sed"
         self._executable(
             "sudo",
             "\n".join(
