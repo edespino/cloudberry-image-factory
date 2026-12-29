@@ -293,7 +293,7 @@ remove_arm_build_packages() {
       log "build package still installed: ${pkg}"
       exit 1
     fi
-    if [ "${status}" -ne 1 ] || ! grep -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
+    if [ "${status}" -ne 1 ] || ! grep -x -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
       rm -f "${query_err}"
       log "could not query build package: ${pkg}"
       exit 1
