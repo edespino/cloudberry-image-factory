@@ -473,8 +473,9 @@ umount_target() {
   umount "${root_mnt}/sys" 2>/dev/null || true
   umount "${root_mnt}/proc" 2>/dev/null || true
   umount "${root_mnt}/dev" 2>/dev/null || true
-  umount "${root_mnt}/boot"
-  umount "${root_mnt}"
+  # pacman -Rns leaves gpg-agent holding the root. A plain umount exits 32.
+  umount_disk "${root_mnt}/boot"
+  umount_disk "${root_mnt}"
 }
 
 # SSM runs this file as `gzip -d | bash`. BASH_SOURCE then has no element

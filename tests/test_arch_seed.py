@@ -668,6 +668,10 @@ printf '%s\\n' "$device"
         self.assertIn("modules_install", guest)
         self.assertIn("timeout 1500", guest)
         self.assertIn("ena module was not installed", guest)
+        umount = guest.split("umount_target() {", 1)[1].split("\n# SSM", 1)[0]
+        self.assertIn('umount_disk "${root_mnt}/boot"', umount)
+        self.assertIn('umount_disk "${root_mnt}"', umount)
+        self.assertNotIn('umount "${root_mnt}"\n', umount)
 
     def test_arm_replaces_the_tarball_resolv_symlink(self) -> None:
         arm = GUEST.read_text().split("install_arm()", 1)[1].split("\nmount_target()", 1)[0]
