@@ -501,15 +501,133 @@ printf '%s\\n' "$device"
             ).read_text()
             with self.subTest(os_name=os_name):
                 self.assertIn("console=ttyS0,115200n8", script)
+                self.assertIn("classify_loader_console", script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
                 self.assertIn("serial console was not added", script)
+                self.assertIn("serial console token is not", script)
                 self.assertIn("systemctl mask systemd-firstboot.service", script)
                 self.assertNotIn('[ -f "${entry}" ]', script)
+                self.assertNotIn("grep -q 'console=ttyS0'", script)
         self.assertIn(
             'ln -sfn /dev/null "${root_mnt}/etc/systemd/system/systemd-firstboot.service"',
             guest,
         )
+
+    def test_serial_console_is_an_options_field(self) -> None:
+        gsed = "/opt/homebrew/opt/gnu-sed/libexec/gnubin/sed"
+        self._executable(
+            "sudo",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'cmd=$1',
+                    "shift",
+                    'case "$cmd" in',
+                    "  systemctl|pacman-key)",
+                    "    exit 0",
+                    "    ;;",
+                    "  pacman)",
+                    '    case "$1" in',
+                    "      -Qlq)",
+                    "        printf '%s\\n' '/usr/lib/modules/7.4.0-4-aarch64-ARCH/kernel/drivers/net/ethernet/amazon/ena/ena.ko'",
+                    "        ;;",
+                    "    esac",
+                    "    exit 0",
+                    "    ;;",
+                    "  modinfo)",
+                    "    exit 0",
+                    "    ;;",
+                    "  sed)",
+                    f'    exec "{gsed}" "$@"',
+                    "    ;;",
+                    "  *)",
+                    '    exec "$cmd" "$@"',
+                    "    ;;",
+                    "esac",
+                    "",
+                ]
+            ),
+        )
+        self._executable("uname", "#!/bin/sh\nprintf '%s\\n' x86_64\n")
+        token = "console=ttyS0,115200n8"
+        scripts = {
+            "arch": REPOSITORY / "vm-images/aws/archlinux/build/arch/scripts/system_arch_pacman.sh",
+            "arch-arm64": REPOSITORY / "vm-images/aws/archlinux/build/arch-arm64/scripts/system_arch_pacman.sh",
+        }
+        for os_name, script in scripts.items():
+            with self.subTest(os_name=os_name, case="added"):
+                entry = self.root / f"{os_name}-added.conf"
+                entry.write_text("# console=ttyS0,115200n8\noptions root=UUID=abc rw\n")
+                added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(added.returncode, 0, added.stdout + added.stderr)
+                options = next(
+                    line for line in entry.read_text().splitlines() if line.startswith("options ")
+                )
+                self.assertTrue(options.split()[1] == token, options)
+                self.assertIn("root=UUID=abc", options.split())
+            with self.subTest(os_name=os_name, case="kept"):
+                entry = self.root / f"{os_name}-kept.conf"
+                original = f"options root=UUID=abc {token} rw\n"
+                entry.write_text(original)
+                kept = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(kept.returncode, 0, kept.stdout + kept.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="bad"):
+                entry = self.root / f"{os_name}-bad.conf"
+                original = "options root=UUID=abc console=ttyS0,9600n8 rw\n"
+                entry.write_text(original)
+                bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("serial console token is not", bad.stdout + bad.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="embedded"):
+                entry = self.root / f"{os_name}-embedded.conf"
+                original = "options root=UUID=abc myconsole=ttyS0,115200n8 rw\n"
+                entry.write_text(original)
+                embedded = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(embedded.returncode, 0, embedded.stdout + embedded.stderr)
+                fields = next(
+                    line for line in entry.read_text().splitlines() if line.startswith("options ")
+                ).split()
+                self.assertEqual(fields[1], token)
+                self.assertIn("myconsole=ttyS0,115200n8", fields)
+            with self.subTest(os_name=os_name, case="two"):
+                entry = self.root / f"{os_name}-two.conf"
+                entry.write_text("options root=UUID=abc rw\noptions root=UUID=abc rw\n")
+                two = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(two.returncode, 0)
+                self.assertIn("expected one options line", two.stdout + two.stderr)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
@@ -746,6 +864,11 @@ printf '%s\\n' "$device"
                     "    ;;",
                     '  *"pacman -Q"*)',
                     '    [ "$STILL_INSTALLED" = 1 ] && exit 0',
+                    '    if [ "$QUERY_FAIL" = 1 ]; then',
+                    '      echo "error: failed to init transaction (unable to lock database)" >&2',
+                    "      exit 1",
+                    "    fi",
+                    '    echo "error: package \'gcc\' was not found" >&2',
                     "    exit 1",
                     "    ;;",
                     "esac",
@@ -794,6 +917,21 @@ printf '%s\\n' "$device"
             CHROOT_LOG=str(self.root / "chroot.log"),
         )
         self.assertEqual(gone.returncode, 0, gone.stdout + gone.stderr)
+        failed = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            QUERY_FAIL="1",
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(
+            "could not query build package: gcc",
+            (self.root / "guest.log").read_text(),
+        )
 
     def test_arm_pacman_keeps_the_kernel_ena_was_built_for(self) -> None:
         script = (
@@ -831,6 +969,22 @@ printf '%s\\n' "$device"
                     "    ;;",
                     "  modinfo)",
                     '    [ "$FAKE_MODINFO" = fail ] && exit 1',
+                    "    ;;",
+                    "  test)",
+                    "    exit 0",
+                    "    ;;",
+                    "  grep)",
+                    '    case "$2" in',
+                    "      -c)",
+                    "        printf '%s\\n' 1",
+                    "        ;;",
+                    "      *)",
+                    "        printf '%s\\n' 'options console=ttyS0,115200n8 root=UUID rw'",
+                    "        ;;",
+                    "    esac",
+                    "    ;;",
+                    "  sed|systemctl|pacman-key)",
+                    "    exit 0",
                     "    ;;",
                     "esac",
                     "exit 0",
