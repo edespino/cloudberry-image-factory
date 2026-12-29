@@ -442,6 +442,11 @@ else:
             ulimits.index("sudo mkdir -p /etc/security/limits.d\n"),
             ulimits.index('sudo tee "/etc/security/limits.d/'),
         )
+        kernel = (REPOSITORY / "vm-images/common/scripts/system_add_kernel_configs.sh").read_text()
+        self.assertLess(
+            kernel.index("/proc/sys/vm/zone_reclaim_mode"),
+            kernel.index("sysctl -p /etc/sysctl.d/90-db-sysctl.conf"),
+        )
 
     def _executable(self, name: str, text: str) -> None:
         path = self.bin / name
