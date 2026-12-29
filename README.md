@@ -104,8 +104,8 @@ cloudberry-image-factory/
 │       │   ├── ubuntu26-arm64/   # Same image on arm64 (Graviton)
 │       │   └── ubuntu26-gpu/     # NVIDIA L4 inference image chained from ubuntu26
 │       └── archlinux/build/
-│           ├── arch/             # Bootable Arch Linux base (x86_64), seed from arch-seed.sh
-│           └── arch-arm64/       # Bootable Arch Linux ARM base (aarch64), seed from arch-seed.sh
+│           ├── arch/             # Cloudberry build image on Arch Linux (x86_64), seed from arch-seed.sh
+│           └── arch-arm64/       # Cloudberry build image on Arch Linux ARM (aarch64), seed from arch-seed.sh
 │       # Each build directory contains:
 │       #   main.pkr.hcl        - Packer configuration
 │       #   scripts/            - OS-specific scripts
@@ -132,8 +132,8 @@ cloudberry-image-factory/
 | **agentic** | ubuntu26 | APT | Standalone AI-tooling image (Ubuntu 26.04) |
 | **agentic** | ubuntu26-arm64 | APT | Same image on arm64/Graviton (no dysk — x86-only binary) |
 | **agentic** | ubuntu26-gpu | APT | x86_64 NVIDIA L4 inference image chained from the `ubuntu26` `-PASSED` AMI; `g6.xlarge` builder; NVIDIA 580 server driver, nvtop, Ollama (loopback only) |
-| **archlinux** | arch | pacman | Bootable base from the official x86_64 bootstrap. Run `arch-seed.sh x86_64` before Packer |
-| **archlinux** | arch-arm64 | pacman | Bootable base from the Arch Linux ARM generic tarball. Run `arch-seed.sh aarch64` before Packer |
+| **archlinux** | arch | pacman | Cloudberry build image on official Arch x86_64. Run `arch-seed.sh x86_64` before Packer |
+| **archlinux** | arch-arm64 | pacman | Cloudberry build image on Arch Linux ARM. Run `arch-seed.sh aarch64` before Packer |
 
 > **Archived (2026-07-24):** `al2023`, `centos10`, `debian12`, `ubuntu20`, and `ubuntu22` were
 > removed after ~9 months without maintenance. They remain recoverable from git history.
@@ -145,15 +145,15 @@ cloudberry-image-factory/
 **Common Features Across All Builds:**
 - Goss validation testing framework
 
-Docker Community Edition is installed by the cloudberry, synxdb-cloud, agentic, and partner-workstation templates. The archlinux family is a bootable base and does not install Docker.
+Docker is installed by the cloudberry, synxdb-cloud, agentic, partner-workstation, and archlinux templates. cloudberry, synxdb-cloud, agentic, and partner-workstation install Docker Community Edition (`docker-ce`). archlinux installs the extra repository package `docker` (engine and CLI, `containerd` as a dependency). There is no `docker-ce` package on Arch. Every Docker image writes the same `default-shm-size` daemon config.
 
-Cloudberry Database build dependencies are on the `cloudberry` family only. `partner-workstation` and `synxdb-cloud` do not ship that compile toolchain.
+Cloudberry Database build dependencies are on the `cloudberry` and `archlinux` families. `partner-workstation` and `synxdb-cloud` do not ship that compile toolchain.
 
 ## Development Stack
 
 ### Languages & Runtimes
-- **Go**: Latest stable release (rocky9, rocky10, rocky10-arm64, debian13, debian13-arm64)
-- **Java**: OpenJDK 8/11 (rocky9)
+- **Go**: Latest stable release (rocky9, rocky10, rocky10-arm64, debian13, debian13-arm64, arch, arch-arm64)
+- **Java**: OpenJDK 8/11 (rocky9). OpenJDK 21 on arch and arch-arm64
 - **Python**: System default (version varies by OS)
 
 ### Build Tools & Libraries
@@ -181,6 +181,7 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 **OS-Specific Scripts** (in each build directory)
 - `system_add_cbdb_build_rpm_dependencies.sh` (RPM-based: cloudberry rocky9/rocky10/rocky10-arm64)
 - `system_add_cbdb_build_deb_dependencies.sh` (APT-based: cloudberry debian13/debian13-arm64)
+- `system_add_cbdb_build_pacman_dependencies.sh` (pacman: archlinux arch and arch-arm64)
 - `system_add_synxdb_cloud_dependencies.sh` (synxdb-cloud and agentic targets)
 - `system_set_default_locale.sh` (DEB-based targets)
 - `system_add_docker.sh` or `system_docker_setup.sh` (varies by OS)
@@ -196,6 +197,12 @@ Cloudberry Database build dependencies are on the `cloudberry` family only. `par
 - AWS CLI, Go, Java support (varies by version)
 - Starship prompt, kernel tuning
 - SELinux disabled for development
+
+**archlinux** (arch, arch-arm64):
+- Same Cloudberry build profile as debian13: GCC, Java 21, pinned Maven, Go, Rust, Xerces-C, gpadmin, cbadmin, gh, glow, and Docker
+- Packages come from pacman. Docker is the extra `docker` package, not `docker-ce`
+- No dnf, no apt, no SELinux step
+- `arch-seed.sh` still registers the private UEFI seed before Packer
 
 **synxdb-cloud** (al2023, rocky9, rocky10, ubuntu24):
 - Operations/workstation profile: kubectl/helm, cloud CLIs, no Cloudberry build toolchain

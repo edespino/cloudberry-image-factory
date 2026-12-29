@@ -344,10 +344,95 @@ else:
                 self.assertIn('owners      = ["self"]', template)
                 self.assertIn(seed_filter, template)
                 self.assertNotIn("user_data_file", template)
-                self.assertNotIn("user_data", template)
                 self.assertNotIn("pause_before_ssm", template)
+                self.assertIn("user_data = <<-EOT\n    #cloud-config\n    bootcmd:", template)
+                self.assertIn("touch /var/lib/cloudberry/dbadmin-ssh-keys.ready", template)
         seed = (REPOSITORY / "vm-images/scripts/arch-seed.sh").read_text()
         self.assertIn("--boot-mode uefi", seed)
+
+    def test_templates_install_the_review_toolchain(self) -> None:
+        expected_scripts = [
+            "scripts/system_arch_pacman.sh",
+            "scripts/system_add_cbdb_build_pacman_dependencies.sh",
+            "scripts/system_set_default_locale.sh",
+            "../../../../common/scripts/system_config_java21_home.sh",
+            "../../../../common/scripts/system_add_maven.sh",
+            "../../../../common/scripts/system_add_golang.sh",
+            "../../../../common/scripts/system_add_rust.sh",
+            "../../../../common/scripts/system_add_cbdb_xerces_c_build_dependency.sh",
+            "../../../../common/scripts/system_adduser_dbadmin.sh",
+            "../../../../common/scripts/system_add_dbadmin_ulimits.sh",
+            "../../../../common/scripts/system_adduser_dbadmin.sh",
+            "../../../../common/scripts/system_add_dbadmin_ulimits.sh",
+            "../../../../common/scripts/system_add_yq.sh",
+            "../../../../common/scripts/system_add_awscli.sh",
+            "../../../../common/scripts/system_set_timezone.sh",
+            "../../../../common/scripts/system_config_starship_prompt.sh",
+            "../../../../common/scripts/system_add_kernel_configs.sh",
+            "../../../../common/scripts/system_add_swap.sh",
+            "../../../../common/scripts/dbadmin_configure_environment.sh",
+            "../../../../common/scripts/dbadmin_configure_environment.sh",
+            "../../../../common/scripts/system_add_motd_manager.sh",
+            "../../../../common/scripts/system_add_gh.sh",
+            "../../../../common/scripts/system_add_glow.sh",
+            "../../../../common/scripts/system_add_goss.sh",
+            "../../../../common/scripts/system_add_docker.sh",
+            "../../../../common/scripts/system_add_dbadmin_ssh_keygen.sh",
+            "../../../../common/scripts/system_prepare_image_capture.sh",
+        ]
+        sizes = {"arch": 'instance_type = "t3.2xlarge"', "arch-arm64": 'instance_type = "t4g.2xlarge"'}
+        root = REPOSITORY / "vm-images/aws/archlinux/build"
+        for os_name, instance_type in sizes.items():
+            template = (root / os_name / "main.pkr.hcl").read_text()
+            scripts = [
+                line.split("=", 1)[1].strip().strip('"')
+                for line in template.splitlines()
+                if line.strip().startswith("script = ")
+            ]
+            with self.subTest(os_name=os_name):
+                self.assertEqual(scripts, expected_scripts)
+                self.assertIn(instance_type, template)
+                self.assertIn("expect_disconnect = true", template)
+                self.assertLess(
+                    template.index("scripts/system_arch_pacman.sh"),
+                    template.index("expect_disconnect = true"),
+                )
+                self.assertLess(
+                    template.index("expect_disconnect = true"),
+                    template.index("scripts/system_add_cbdb_build_pacman_dependencies.sh"),
+                )
+                self.assertNotIn("system_configure_dnf.sh", template)
+                self.assertNotIn("system_disable_selinux.sh", template)
+                self.assertNotIn("common/scripts/system_config_java_home.sh", template)
+                goss = (root / os_name / "tests/goss.yaml").read_text()
+                self.assertIn("common-docker.yaml", goss)
+                self.assertIn("jdk21-openjdk:", goss)
+                self.assertIn("Apache Maven 3.10.3", goss)
+                self.assertNotIn("docker-ce:", goss)
+        deps = root / "arch/scripts/system_add_cbdb_build_pacman_dependencies.sh"
+        arm_deps = root / "arch-arm64/scripts/system_add_cbdb_build_pacman_dependencies.sh"
+        locale = root / "arch/scripts/system_set_default_locale.sh"
+        arm_locale = root / "arch-arm64/scripts/system_set_default_locale.sh"
+        self.assertEqual(deps.read_text(), arm_deps.read_text())
+        self.assertEqual(locale.read_text(), arm_locale.read_text())
+        dep_text = deps.read_text()
+        for package in ("jdk21-openjdk", "liburing", "perl-ipc-run"):
+            self.assertIn(package, dep_text)
+        self.assertNotIn("libssl-dev", dep_text)
+        self.assertNotIn("apt-get", dep_text)
+        self.assertNotIn("docker-ce", dep_text)
+        self.assertNotIn("github-cli", dep_text)
+        java = (REPOSITORY / "vm-images/common/scripts/system_config_java21_home.sh").read_text()
+        self.assertLess(java.index("/usr/sbin/alternatives"), java.index("alternatives --install"))
+        for name in ("system_add_gh.sh", "system_add_glow.sh", "system_add_docker.sh"):
+            text = (REPOSITORY / "vm-images/common/scripts" / name).read_text()
+            self.assertIn("arch|archarm)", text)
+        swap = (REPOSITORY / "vm-images/common/scripts/system_add_swap.sh").read_text()
+        self.assertIn("arch|archarm", swap)
+        docker = (REPOSITORY / "vm-images/common/scripts/system_add_docker.sh").read_text()
+        arch_docker = docker.split("arch|archarm)", 1)[1].split("*)", 1)[0]
+        self.assertIn("pacman -S --noconfirm --needed docker\n", arch_docker)
+        self.assertNotIn("apt-get", arch_docker)
 
     def _executable(self, name: str, text: str) -> None:
         path = self.bin / name
