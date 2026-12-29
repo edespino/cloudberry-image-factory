@@ -1,6 +1,46 @@
 #!/bin/bash
 set -euo pipefail
 
+# ok: the options line has console=ttyS0,115200n8 as its own field.
+# missing: that field is absent and no other console= field is present.
+# bad: some console= field is not the serial token.
+# many: the entry does not have exactly one options line.
+classify_loader_console() {
+  options_count=$(sudo grep -c '^options ' "${entry}" || true)
+  if [ "${options_count}" -ne 1 ]; then
+    echo many
+    return
+  fi
+  options_line=$(sudo grep '^options ' "${entry}")
+  have_console=0
+  bad_console=0
+  rest=${options_line}
+  while [ -n "${rest}" ]; do
+    token=${rest%% *}
+    case "${token}" in
+      console=ttyS0,115200n8)
+        have_console=1
+        ;;
+      console=*)
+        bad_console=1
+        ;;
+    esac
+    case "${rest}" in
+      *" "*) rest=${rest#* } ;;
+      *) rest= ;;
+    esac
+  done
+  if [ "${bad_console}" -eq 1 ]; then
+    echo bad
+    return
+  fi
+  if [ "${have_console}" -eq 1 ]; then
+    echo ok
+    return
+  fi
+  echo missing
+}
+
 echo "Executing system_arch_pacman.sh..."
 
 case "$(uname -m)" in
@@ -22,15 +62,30 @@ sudo pacman -Syu --noconfirm
 
 # The ESP is mounted at /boot with umask 0077. The build user cannot see
 # the loader entry, and a skipped edit leaves get-console-output empty.
-entry=/boot/loader/entries/arch.conf
+# The console value has to be its own field on the one options line.
+# A copy anywhere else in the file is not that field.
+entry="${ARCH_LOADER_ENTRY:-/boot/loader/entries/arch.conf}"
 if ! sudo test -f "${entry}"; then
   echo "boot entry missing: ${entry}"
   exit 1
 fi
-if ! sudo grep -q 'console=ttyS0' "${entry}"; then
-  sudo sed -i 's/^options /options console=ttyS0,115200n8 /' "${entry}"
-fi
-if ! sudo grep -q 'console=ttyS0,115200n8' "${entry}"; then
+case "$(classify_loader_console)" in
+  ok)
+    ;;
+  missing)
+    sudo sed -i 's/^options /options console=ttyS0,115200n8 /' "${entry}"
+    ;;
+  bad)
+    echo "serial console token is not console=ttyS0,115200n8 in ${entry}"
+    sudo grep '^options ' "${entry}" || true
+    exit 1
+    ;;
+  *)
+    echo "expected one options line in ${entry}"
+    exit 1
+    ;;
+esac
+if [ "$(classify_loader_console)" != ok ]; then
   echo "serial console was not added to ${entry}"
   sudo grep '^options ' "${entry}" || true
   exit 1

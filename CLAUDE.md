@@ -253,6 +253,9 @@ Before committing, verify:
 - Default user: `arch`. The harness SSH user for `arch` and `arch-arm64` is `arch`.
 - Package manager: `pacman`. The base image does not install Docker or the compile toolchain.
 - While the guest runs, `arch-seed.sh` prints `Guest <status> poll <n>` and, every few polls, the tail of the helper's `/tmp/arch-seed.log`. A failed guest prints that log, then `Error: guest command <status>`, before the helper is terminated.
+- `pacman -Qlq` does not list `modules.dep`. depmod writes that file. The arm64 provisioner reads the kernel release from a package-owned path under the module directory and still checks `ena` with `modinfo -k`.
+- `pacman -Q` proves a build package is gone only when pacman reports that the package was not found. Any other query failure fails the seed.
+- The serial console is the options-line field `console=ttyS0,115200n8`. Text elsewhere in the loader entry does not satisfy the check.
 
 ## Common Errors and Solutions
 
