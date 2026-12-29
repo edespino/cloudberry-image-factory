@@ -564,7 +564,7 @@ printf '%s\\n' "$device"
                     '      printf "%s" "${ARCH_CAT_BODY:-}"',
                     '      exit "${ARCH_CAT_STATUS}"',
                     "    fi",
-                    '    exec cat "$@"',
+                    '    exec /bin/cat "$@"',
                     "    ;;",
                     "  *)",
                     '    exec "$cmd" "$@"',
@@ -575,6 +575,20 @@ printf '%s\\n' "$device"
             ),
         )
         self._executable("uname", "#!/bin/sh\nprintf '%s\\n' x86_64\n")
+        self._executable(
+            "cat",
+            "\n".join(
+                [
+                    "#!/bin/sh",
+                    'if [ "${ARCH_BODY_CAT_STATUS:-0}" != 0 ]; then',
+                    '  printf "%s" "${ARCH_BODY_CAT_BODY:-}"',
+                    '  exit "${ARCH_BODY_CAT_STATUS}"',
+                    "fi",
+                    'exec /bin/cat "$@"',
+                    "",
+                ]
+            ),
+        )
         token = "console=ttyS0,115200n8"
         scripts = {
             "arch": REPOSITORY / "vm-images/aws/archlinux/build/arch/scripts/system_arch_pacman.sh",
@@ -1115,6 +1129,28 @@ printf '%s\\n' "$device"
                         ARCH_LOADER_ENTRY=str(entry),
                         ARCH_CAT_STATUS="1",
                         ARCH_CAT_BODY="options console=ttyS0,115200n8 rw",
+                    ),
+                )
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("boot entry unreadable", failed.stdout + failed.stderr)
+                self.assertNotIn("execution completed", failed.stdout)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="body-cat-fail"):
+                entry = self.root / f"{os_name}-body-cat-fail.conf"
+                original = (
+                    b"title Arch Linux\nlinux /Image\ninitrd /initramfs-linux.img\n"
+                    b"options root=UUID=abc rw\n"
+                )
+                entry.write_bytes(original)
+                failed = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_BODY_CAT_STATUS="1",
+                        ARCH_BODY_CAT_BODY="options root=UUID=abc rw\n",
                     ),
                 )
                 self.assertNotEqual(failed.returncode, 0)
