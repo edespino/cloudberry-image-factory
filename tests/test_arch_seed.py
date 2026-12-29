@@ -280,6 +280,34 @@ else:
         self.assertNotIn("AMI_ID=", result.stdout)
         self.assertIn("terminate-instances", self._operations())
 
+    def test_guest_log_tail_keeps_the_final_marker_under_the_ssm_limit(self) -> None:
+        script = SCRIPT.read_text()
+        start = script.index('command = (')
+        quoted = script[start:].split('"', 2)[1]
+        self.assertIn("tail -c 20000", quoted)
+        marker = "guest exit 1 line 999"
+        log = self.root / "long.log"
+        body = "".join(("x" * 80) + "\n" for _ in range(399)) + marker + "\n"
+        self.assertGreater(len(body), 24000)
+        log.write_text(body)
+        rendered = (quoted % 400).replace("/tmp/arch-seed.log", str(log))
+        capped = subprocess.run(
+            ["/bin/bash", "-c", rendered],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(capped.returncode, 0, capped.stderr)
+        self.assertIn(marker, capped.stdout)
+        self.assertLessEqual(len(capped.stdout.encode()), 20000)
+        uncapped = subprocess.run(
+            ["/bin/bash", "-c", f'tail -n 400 "{log}"'],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotIn(marker, uncapped.stdout[:24000])
+
     def test_failed_register_deletes_only_its_snapshot(self) -> None:
         result = self._run("x86_64", FAKE_REGISTER_FAILURE="1")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -57,6 +57,8 @@ aws_text() {
 # The guest appends the real failure to /tmp/arch-seed.log and redirects
 # pacstrap there. SSM's own streams do not carry that file. Read it while
 # the helper is still up. lines is a small integer (80 or 400).
+# GetCommandInvocation returns only the first 24000 characters of stdout.
+# After the line tail, keep the last 20000 bytes so the final error stays.
 read_guest_log() {
   local lines="$1"
   local params id invocation status text i
@@ -64,7 +66,10 @@ read_guest_log() {
   python3 - "${params}" "${lines}" <<'PY'
 import json, pathlib, sys
 dest, lines = sys.argv[1:]
-command = "tail -n %d /tmp/arch-seed.log 2>/dev/null || true" % int(lines)
+command = (
+    "tail -n %d /tmp/arch-seed.log 2>/dev/null | tail -c 20000 || true"
+    % int(lines)
+)
 pathlib.Path(dest).write_text(json.dumps({"commands": [command]}))
 PY
   id=$(aws_text ssm send-command \
