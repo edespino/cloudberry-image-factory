@@ -200,8 +200,20 @@ note_loader_line() {
 }
 
 load_loader_entry() {
-  local text rest char current
-  text=$(sudo cat "${entry}"; printf x)
+  local text rest char current body read_status
+  body=$(mktemp)
+  read_status=0
+  sudo cat "${entry}" > "${body}" || read_status=$?
+  if [ "${read_status}" -ne 0 ]; then
+    rm -f "${body}"
+    # classify redirects stdout into the state file. The read error has
+    # to reach the caller, and the partial body must not be parsed.
+    echo "boot entry unreadable: ${entry}" >&2
+    exit 1
+  fi
+  # Command substitution drops trailing newlines. The sentinel keeps them.
+  text=$(cat "${body}"; printf x)
+  rm -f "${body}"
   text=${text%x}
   rest=${text}
   current=
@@ -239,9 +251,13 @@ write_loader_line() {
   new_line=$(cat "${line_file}")
   rm -f "${line_file}"
   # A partial write of the live file would truncate the boot entry.
-  # The sibling is replaced only after its bytes are complete.
-  staged=${entry}.tmp
-  printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${staged}" >/dev/null
+  # Each update has its own sibling, renamed only after the write succeeds.
+  staged=$(sudo mktemp "${entry}.XXXXXX")
+  if ! printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${staged}" >/dev/null; then
+    sudo rm -f "${staged}"
+    echo "boot entry update failed: ${entry}" >&2
+    exit 1
+  fi
   sudo mv -f "${staged}" "${entry}"
 }
 

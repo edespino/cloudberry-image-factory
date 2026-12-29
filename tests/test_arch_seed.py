@@ -503,7 +503,9 @@ printf '%s\\n' "$device"
                 self.assertIn("console=ttyS0,115200n8", script)
                 self.assertIn("classify_loader_console", script)
                 self.assertIn("^[[:space:]]*options[[:space:]]", script)
+                self.assertIn('sudo mktemp "${entry}.XXXXXX"', script)
                 self.assertIn('sudo mv -f "${staged}" "${entry}"', script)
+                self.assertNotIn("${entry}.tmp", script)
                 self.assertNotIn('| sudo tee "${entry}"', script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
@@ -556,6 +558,13 @@ printf '%s\\n' "$device"
                     """      exec "$bin" -i '' "$@" """,
                     "    fi",
                     '    exec "$bin" "$@"',
+                    "    ;;",
+                    "  cat)",
+                    '    if [ "${ARCH_CAT_STATUS:-0}" != 0 ]; then',
+                    '      printf "%s" "${ARCH_CAT_BODY:-}"',
+                    '      exit "${ARCH_CAT_STATUS}"',
+                    "    fi",
+                    '    exec cat "$@"',
                     "    ;;",
                     "  *)",
                     '    exec "$cmd" "$@"',
@@ -1075,6 +1084,43 @@ printf '%s\\n' "$device"
                     entry.read_bytes(),
                     b"options console=ttyS0,115200n8 rw --\fconsole=ttyS0,115200n8\n",
                 )
+            with self.subTest(os_name=os_name, case="cat-fail-partial"):
+                entry = self.root / f"{os_name}-cat-fail-partial.conf"
+                original = b"options console=ttyS0,115200n8 rw\n"
+                entry.write_bytes(original)
+                failed = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_CAT_STATUS="1",
+                        ARCH_CAT_BODY="options root=UUID=abc rw",
+                    ),
+                )
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("boot entry unreadable", failed.stdout + failed.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="cat-fail-console"):
+                entry = self.root / f"{os_name}-cat-fail-console.conf"
+                original = b"options root=UUID=abc rw\n"
+                entry.write_bytes(original)
+                failed = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(
+                        ARCH_LOADER_ENTRY=str(entry),
+                        ARCH_CAT_STATUS="1",
+                        ARCH_CAT_BODY="options console=ttyS0,115200n8 rw",
+                    ),
+                )
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("boot entry unreadable", failed.stdout + failed.stderr)
+                self.assertNotIn("execution completed", failed.stdout)
+                self.assertEqual(entry.read_bytes(), original)
             with self.subTest(os_name=os_name, case="quoted-two-spaces"):
                 entry = self.root / f"{os_name}-quoted-two-spaces.conf"
                 entry.write_text('options  "root=UUID=abc rw"\n')
