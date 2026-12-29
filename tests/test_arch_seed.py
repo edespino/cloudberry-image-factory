@@ -713,6 +713,22 @@ printf '%s\\n' "$device"
                 )
                 self.assertEqual(kept_indent.returncode, 0, kept_indent.stdout + kept_indent.stderr)
                 self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="quoted"):
+                entry = self.root / f"{os_name}-quoted.conf"
+                entry.write_text('options root=UUID=abc example="text console=ttyS0,115200n8 more" rw\n')
+                quoted = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(quoted.returncode, 0, quoted.stdout + quoted.stderr)
+                fields = next(
+                    line for line in entry.read_text().splitlines() if line.startswith("options ")
+                ).split()
+                self.assertEqual(fields[1], token)
+                self.assertIn('example="text console=ttyS0,115200n8 more"', entry.read_text())
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
@@ -961,6 +977,11 @@ printf '%s\\n' "$device"
                     '      echo "error: package \'gcc\' was not found due to a database read failure" >&2',
                     "      exit 1",
                     "    fi",
+                    '    if [ "$QUERY_BOTH" = 1 ]; then',
+                    '      echo "error: corrupt database entry" >&2',
+                    '      echo "error: package \'gcc\' was not found" >&2',
+                    "      exit 1",
+                    "    fi",
                     "    pkg=$(printf '%s\\n' \"$*\" | awk '{print $NF}')",
                     '    echo "error: package \'${pkg}\' was not found" >&2',
                     "    exit 1",
@@ -1052,6 +1073,21 @@ printf '%s\\n' "$device"
             QUERY_SUFFIX="1",
         )
         self.assertNotEqual(suffix.returncode, 0)
+        self.assertIn(
+            "could not query build package: gcc",
+            (self.root / "guest.log").read_text(),
+        )
+        both = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            QUERY_BOTH="1",
+        )
+        self.assertNotEqual(both.returncode, 0)
         self.assertIn(
             "could not query build package: gcc",
             (self.root / "guest.log").read_text(),

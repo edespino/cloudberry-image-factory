@@ -12,31 +12,70 @@ classify_loader_console() {
     echo many
     return
   fi
-  options_line=$(sudo grep '^[[:space:]]*options[[:space:]]' "${entry}" | tr '\t' ' ')
+  options_line=$(sudo grep '^[[:space:]]*options[[:space:]]' "${entry}")
+  # A double-quoted value is one field. The kernel does not see a
+  # console token that is inside those quotes.
   have_console=0
   bad_console=0
   rest=${options_line}
+  token=
+  in_quote=0
+  tab=$(printf '\t')
   while [ -n "${rest}" ]; do
-    while [ "${rest# }" != "${rest}" ]; do
-      rest=${rest# }
-    done
-    if [ -z "${rest}" ]; then
-      break
+    char=${rest%"${rest#?}"}
+    rest=${rest#?}
+    if [ "${in_quote}" -eq 1 ]; then
+      case "${char}" in
+        '"')
+          in_quote=0
+          ;;
+        '\')
+          if [ -n "${rest}" ]; then
+            char=${rest%"${rest#?}"}
+            rest=${rest#?}
+            token=${token}${char}
+          fi
+          ;;
+        *)
+          token=${token}${char}
+          ;;
+      esac
+      continue
     fi
-    token=${rest%% *}
-    case "${token}" in
-      console=ttyS0,115200n8)
-        have_console=1
-        ;;
-      console=*)
-        bad_console=1
-        ;;
-    esac
-    case "${rest}" in
-      *" "*) rest=${rest#* } ;;
-      *) rest= ;;
-    esac
+    if [ "${char}" = " " ] || [ "${char}" = "${tab}" ]; then
+      case "${token}" in
+        '')
+          ;;
+        console=ttyS0,115200n8)
+          have_console=1
+          ;;
+        console=*)
+          bad_console=1
+          ;;
+      esac
+      token=
+      continue
+    fi
+    if [ "${char}" = '"' ]; then
+      in_quote=1
+      continue
+    fi
+    if [ "${char}" = '\' ] && [ -n "${rest}" ]; then
+      char=${rest%"${rest#?}"}
+      rest=${rest#?}
+    fi
+    token=${token}${char}
   done
+  case "${token}" in
+    '')
+      ;;
+    console=ttyS0,115200n8)
+      have_console=1
+      ;;
+    console=*)
+      bad_console=1
+      ;;
+  esac
   if [ "${bad_console}" -eq 1 ]; then
     echo bad
     return
