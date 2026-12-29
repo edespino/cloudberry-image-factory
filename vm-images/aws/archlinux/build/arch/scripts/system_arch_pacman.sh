@@ -109,6 +109,64 @@ prepare_loader_cmdline() {
   cmdline=${line}
 }
 
+# systemd-boot trims only space and tab, then splits the key on
+# space or tab. A vertical tab is not that separator. A line whose
+# value trims away is not a directive.
+loader_options_directive() {
+  local line char mark key rest
+  line=$1
+  mark=$(printf '\t')
+  while [ -n "${line}" ]; do
+    char=${line%"${line#?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      break
+    fi
+    line=${line#?}
+  done
+  while [ -n "${line}" ]; do
+    char=${line#"${line%?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      break
+    fi
+    line=${line%?}
+  done
+  case "${line}" in
+    ""|\#*)
+      return 1
+      ;;
+  esac
+  key=
+  rest=${line}
+  while [ -n "${rest}" ]; do
+    char=${rest%"${rest#?}"}
+    if [ "${char}" = " " ] || [ "${char}" = "${mark}" ]; then
+      break
+    fi
+    key=${key}${char}
+    rest=${rest#?}
+  done
+  [ "${key}" = "options" ] || return 1
+  [ -n "${rest}" ] || return 1
+  while [ -n "${rest}" ]; do
+    char=${rest%"${rest#?}"}
+    if [ "${char}" != " " ] && [ "${char}" != "${mark}" ]; then
+      return 0
+    fi
+    rest=${rest#?}
+  done
+  return 1
+}
+
+# Linux isspace: space, tab, newline, vertical tab, form feed, carriage return.
+kernel_field_break() {
+  case "$1" in
+    " "|$'\t'|$'\n'|$'\v'|$'\f'|$'\r')
+      return 0
+      ;;
+  esac
+  return 1
+}
+
 # A CR is a line boundary, same as LF. An empty line between CR and LF
 # is the CRLF pair and is not a directive. The first options line is
 # kept with the bytes around it so an edit does not rewrite the rest.
@@ -124,7 +182,7 @@ note_loader_line() {
     fi
     return
   fi
-  if printf '%s\n' "${line}" | grep -q '^[[:space:]]*options[[:space:]]'; then
+  if loader_options_directive "${line}"; then
     options_count=$((options_count + 1))
     if [ "${options_count}" -eq 1 ]; then
       loader_prefix=${acc}
@@ -168,19 +226,23 @@ load_loader_entry() {
 }
 
 write_loader_line() {
-  local line_file new_line
+  local line_file new_line staged
   line_file=$(mktemp)
   printf '%s\n' "${loader_line}" > "${line_file}"
   if [ "${outer_quote}" = '"' ]; then
-    sudo sed -i 's/^\([[:space:]]*options[[:space:]][[:space:]]*\)"/\1"console=ttyS0,115200n8 /' "${line_file}"
+    sudo sed -i 's/^\([[:blank:]]*options[[:blank:]][[:blank:]]*\)"/\1"console=ttyS0,115200n8 /' "${line_file}"
   elif [ "${outer_quote}" = "'" ]; then
-    sudo sed -i "s/^\\([[:space:]]*options[[:space:]][[:space:]]*\\)'/\\1'console=ttyS0,115200n8 /" "${line_file}"
+    sudo sed -i "s/^\\([[:blank:]]*options[[:blank:]][[:blank:]]*\\)'/\\1'console=ttyS0,115200n8 /" "${line_file}"
   else
-    sudo sed -i 's/^[[:space:]]*options[[:space:]][[:space:]]*/options console=ttyS0,115200n8 /' "${line_file}"
+    sudo sed -i 's/^[[:blank:]]*options[[:blank:]][[:blank:]]*/options console=ttyS0,115200n8 /' "${line_file}"
   fi
   new_line=$(cat "${line_file}")
   rm -f "${line_file}"
-  printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${entry}" >/dev/null
+  # A partial write of the live file would truncate the boot entry.
+  # The sibling is replaced only after its bytes are complete.
+  staged=${entry}.tmp
+  printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${staged}" >/dev/null
+  sudo mv -f "${staged}" "${entry}"
 }
 
 classify_loader_console() {
@@ -200,11 +262,10 @@ classify_loader_console() {
   rest=${cmdline}
   token=
   in_quote=0
-  tab=$(printf '\t')
   while [ -n "${rest}" ]; do
     char=${rest%"${rest#?}"}
     rest=${rest#?}
-    if [ "${char}" = " " ] || [ "${char}" = "${tab}" ]; then
+    if kernel_field_break "${char}"; then
       if [ "${in_quote}" -eq 1 ]; then
         token=${token}${char}
         continue
