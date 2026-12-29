@@ -13,7 +13,7 @@ echo "Executing system_add_gh.sh..."
 if [ -f /etc/os-release ]; then
     . /etc/os-release
     OS=$ID
-    VERSION=$VERSION_ID
+    VERSION=${VERSION_ID:-unknown}
 else
     echo "Cannot detect operating system"
     exit 1
@@ -97,6 +97,11 @@ case "$OS" in
 
         # Clean up
         sudo dnf clean all
+        ;;
+
+    arch|archarm)
+        echo "Installing GitHub CLI from the Arch extra repository..."
+        sudo pacman -S --noconfirm --needed github-cli
         ;;
 
     *)

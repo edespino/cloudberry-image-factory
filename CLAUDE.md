@@ -79,8 +79,8 @@ configuration.
 | agentic | ubuntu26 | APT | Standalone from stock Ubuntu 26.04; AI tooling |
 | agentic | ubuntu26-arm64 | APT | arm64/Graviton sibling of ubuntu26; no dysk |
 | agentic | ubuntu26-gpu | APT | x86_64 NVIDIA L4 image chained from the ubuntu26 `-PASSED` AMI; g6.xlarge builder |
-| archlinux | arch | pacman | Bootable base from the official x86_64 bootstrap. `arch-seed.sh` first |
-| archlinux | arch-arm64 | pacman | Bootable base from the Arch Linux ARM generic tarball. `arch-seed.sh` first |
+| archlinux | arch | pacman | Cloudberry build image on official Arch x86_64. `arch-seed.sh` first |
+| archlinux | arch-arm64 | pacman | Cloudberry build image on Arch Linux ARM. `arch-seed.sh` first |
 
 Archived 2026-07-24 (recoverable from git history): al2023, centos10, debian12, ubuntu20, ubuntu22.
 Retired 2026-07-27 (recoverable from git history): al2023-synxdb-elastic, rocky8.
@@ -251,7 +251,7 @@ Before committing, verify:
 - The amazon-ebs builder has no boot mode argument. CreateImage keeps the boot mode of the instance launched from that seed.
 - x86_64 is official Arch. aarch64 is Arch Linux ARM (`ID=archarm`), because Arch has no official aarch64 port.
 - Default user: `arch`. The harness SSH user for `arch` and `arch-arm64` is `arch`.
-- Package manager: `pacman`. The base image does not install Docker or the compile toolchain.
+- Package manager: `pacman`. The image installs the Cloudberry compile toolchain, Java 21, pinned Maven, Go, Rust, Xerces-C, gpadmin, cbadmin, and Docker. Docker is the extra package `docker`, not `docker-ce`. `arch` and `archarm` are handled in `system_add_gh.sh`, `system_add_glow.sh`, `system_add_docker.sh`, and `system_add_swap.sh`. `system_config_java21_home.sh` calls `alternatives` only when that binary exists: Arch installs `/usr/lib/jvm/java-21-openjdk/bin/java` and has no `alternatives`.
 - While the guest runs, `arch-seed.sh` prints `Guest <status> poll <n>` and, every few polls, the tail of the helper's `/tmp/arch-seed.log`. A failed guest prints that log, then `Error: guest command <status>`, before the helper is terminated.
 - `pacman -Qlq` does not list `modules.dep`. depmod writes that file. The arm64 provisioner reads the kernel release from a package-owned path under the module directory and still checks `ena` with `modinfo -k`.
 - `pacman -Q` proves a build package is gone only when stderr is exactly the C-locale bytes `error: package '<name>' was not found` and the newline that ends that line. Any other byte fails the seed.
@@ -293,7 +293,7 @@ Before committing, verify:
 2. **User environment configuration:** Must run `dbadmin_configure_environment.sh` for both users
 3. **Test framework near the end:** `system_add_goss.sh` goes after all tools are installed; only `system_add_dbadmin_ssh_keygen.sh` (where gpadmin/cbadmin exist) and then `system_prepare_image_capture.sh` run after it
 4. **Goss tests match reality:** Only test packages/tools that are actually installed by provisioners
-5. **No baked SSH keys:** the image ships no SSH key pair for any user (a policy test and goss enforce it). `gpadmin`/`cbadmin` get a per-instance Ed25519 key at first boot from `cloudberry-dbadmin-ssh-keygen.service` (`system_add_dbadmin_ssh_keygen.sh`), which writes `/var/lib/cloudberry/dbadmin-ssh-keys.ready` and leaves `authorized_keys` empty. Multi-node clusters trust each other after the launcher's `lkeyx` exchanges the public keys. A template built from our own image (`owners = ["self"]`, e.g. ubuntu26-gpu) must create that marker in `user_data` `bootcmd`, so the unit never generates keys on the builder (deleted key bytes could survive in the snapshot); a test enforces it. The archlinux family never installs that unit, so its templates set no user data.
+5. **No baked SSH keys:** the image ships no SSH key pair for any user (a policy test and goss enforce it). `gpadmin`/`cbadmin` get a per-instance Ed25519 key at first boot from `cloudberry-dbadmin-ssh-keygen.service` (`system_add_dbadmin_ssh_keygen.sh`), which writes `/var/lib/cloudberry/dbadmin-ssh-keys.ready` and leaves `authorized_keys` empty. Multi-node clusters trust each other after the launcher's `lkeyx` exchanges the public keys. A template built from our own image (`owners = ["self"]`, including ubuntu26-gpu and both archlinux targets) must create that marker in `user_data` `bootcmd`, so the unit never generates keys on the builder (deleted key bytes could survive in the snapshot); a test enforces it. The archlinux seed already runs the SSM agent, so those templates set no `user_data_file` and no `pause_before_ssm`.
 
 ## Build Process Flow
 

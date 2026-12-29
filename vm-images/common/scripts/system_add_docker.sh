@@ -72,7 +72,7 @@ echo "Executing system_add_docker.sh..."
 if [ -f /etc/os-release ]; then
     . /etc/os-release
     OS=$ID
-    VERSION=$VERSION_ID
+    VERSION=${VERSION_ID:-unknown}
 else
     echo "Cannot detect operating system"
     exit 1
@@ -169,6 +169,16 @@ case "$OS" in
 
         # Install Docker (from Amazon Linux repos) with retry logic
         dnf_robust_install docker
+        ;;
+
+    arch|archarm)
+        echo "Installing Docker Engine from the Arch extra repository..."
+        # Package docker is the engine and the CLI. containerd is a dependency.
+        # docker.sysusers creates the docker group; create it when that hook did not.
+        sudo pacman -S --noconfirm --needed docker
+        if ! getent group docker >/dev/null 2>&1; then
+            sudo groupadd docker
+        fi
         ;;
 
     *)

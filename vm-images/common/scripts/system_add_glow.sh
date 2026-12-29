@@ -59,6 +59,11 @@ EOF
         sudo dnf install -y glow
         ;;
 
+    arch|archarm)
+        echo "Installing glow from the Arch extra repository..."
+        sudo pacman -S --noconfirm --needed glow
+        ;;
+
     *)
         echo "ERROR: Unsupported operating system: $OS"
         exit 1

@@ -8,8 +8,10 @@ if [ -f /etc/rocky-release ] || [ -f /etc/redhat-release ]; then
     OS="rhel"
 elif [ -f /etc/debian_version ]; then
     OS="debian"
+elif [ -f /etc/os-release ] && grep -Eq '^ID="?(arch|archarm)"?$' /etc/os-release; then
+    OS="arch"
 else
-    echo "Unsupported OS. This script supports RHEL/Rocky and Debian/Ubuntu."
+    echo "Unsupported OS. This script supports RHEL/Rocky, Debian/Ubuntu, and Arch."
     exit 1
 fi
 

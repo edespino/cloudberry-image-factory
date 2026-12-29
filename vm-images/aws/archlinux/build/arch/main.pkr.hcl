@@ -63,12 +63,23 @@ source "amazon-ebs" "base-build-image" {
     http_put_response_hop_limit = 1
   }
 
-  instance_type = "t3.large"
+  instance_type = "t3.2xlarge"
 
   # No official Arch Linux AMI. arch-seed.sh registers a private UEFI seed
   # and this target launches that. amazon-ebs has no boot mode argument;
   # CreateImage keeps the boot mode of the instance. The seed already runs
-  # amazon-ssm-agent, so this template sets no user data.
+  # amazon-ssm-agent, so this template does not install it.
+  # The base image's cloudberry-dbadmin-ssh-keygen.service runs only while
+  # its marker is absent. Creating the marker at every boot of this builder
+  # (bootcmd runs before the unit) keeps it from generating gpadmin/cbadmin
+  # keys here, where deleted key bytes could survive in the snapshot.
+  # system_prepare_image_capture.sh removes the marker, so instances launched
+  # from this image generate their own keys.
+  user_data = <<-EOT
+    #cloud-config
+    bootcmd:
+      - [sh, -c, "install -d -m 0755 /var/lib/cloudberry && touch /var/lib/cloudberry/dbadmin-ssh-keys.ready"]
+  EOT
   source_ami_filter {
     filters = {
       name                = "archlinux-seed-x86_64-*"
@@ -103,8 +114,146 @@ build {
     script = "scripts/system_arch_pacman.sh"
   }
 
+  # pacman -Syu may replace the running kernel's modules. Docker's modprobe
+  # has to see the kernel this image boots. RPM-only dnf and SELinux steps
+  # are omitted.
+  provisioner "shell" {
+    inline            = ["sudo reboot"]
+    expect_disconnect = true
+  }
+
+  provisioner "shell" {
+    pause_before = "30s"
+    inline = [
+      "echo 'Back online after kernel upgrade, running kernel:'",
+      "uname -r"
+    ]
+  }
+
+  provisioner "shell" {
+    script = "scripts/system_add_cbdb_build_pacman_dependencies.sh"
+  }
+
+  provisioner "shell" {
+    script = "scripts/system_set_default_locale.sh"
+  }
+
+  # OpenJDK 21. Do not use system_config_java_home.sh: it requires Java 8.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_config_java21_home.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_maven.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_golang.sh"
+  }
+
+  # Rust 1.101.0: rustc, cargo, rustfmt, and clippy.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_rust.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_cbdb_xerces_c_build_dependency.sh"
+  }
+
+  # Create gpadmin user first
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_adduser_dbadmin.sh"
+    environment_vars = [
+      "DB_USERNAME=gpadmin"
+    ]
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_dbadmin_ulimits.sh"
+    environment_vars = [
+      "DB_USERNAME=gpadmin"
+    ]
+  }
+
+  # Create cbadmin user second
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_adduser_dbadmin.sh"
+    environment_vars = [
+      "DB_USERNAME=cbadmin"
+    ]
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_dbadmin_ulimits.sh"
+    environment_vars = [
+      "DB_USERNAME=cbadmin"
+    ]
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_yq.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_awscli.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_set_timezone.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_config_starship_prompt.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_kernel_configs.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_swap.sh"
+  }
+
+  # Configure gpadmin environment
+  provisioner "shell" {
+    script = "../../../../common/scripts/dbadmin_configure_environment.sh"
+    environment_vars = [
+      "DB_USERNAME=gpadmin"
+    ]
+  }
+
+  # Configure cbadmin environment
+  provisioner "shell" {
+    script = "../../../../common/scripts/dbadmin_configure_environment.sh"
+    environment_vars = [
+      "DB_USERNAME=cbadmin"
+    ]
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_motd_manager.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_gh.sh"
+  }
+
+  # Install glow (terminal markdown viewer)
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_glow.sh"
+  }
+
   provisioner "shell" {
     script = "../../../../common/scripts/system_add_goss.sh"
+  }
+
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_docker.sh"
+  }
+
+  # Per-instance gpadmin/cbadmin SSH keys, generated at first boot.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_dbadmin_ssh_keygen.sh"
   }
 
   # Last provisioner: clear build-instance SSM agent and cloud-init state

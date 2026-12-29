@@ -207,17 +207,12 @@ class DbadminSshKeygenTests(unittest.TestCase):
     def test_chained_builders_never_generate_keys(self) -> None:
         # A template built from our own image (owners = ["self"]) boots the
         # unit on its builder; its user_data must create the marker first,
-        # since deleted key bytes could survive in the snapshot. archlinux
-        # never installs that unit, so it sets no user data.
+        # since deleted key bytes could survive in the snapshot.
         for template in sorted(REPOSITORY.glob("vm-images/aws/*/build/*/main.pkr.hcl")):
             content = template.read_text()
             if 'owners      = ["self"]' not in content:
                 continue
             with self.subTest(template=template):
-                if template.parent.parent.parent.name == "archlinux":
-                    self.assertNotIn("system_add_dbadmin_ssh_keygen.sh", content)
-                    self.assertNotIn("user_data", content)
-                    continue
                 self.assertIn("user_data = <<-EOT\n    #cloud-config\n    bootcmd:", content)
                 self.assertIn("touch /var/lib/cloudberry/dbadmin-ssh-keys.ready", content)
 
