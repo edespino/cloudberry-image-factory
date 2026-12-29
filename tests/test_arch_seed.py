@@ -1157,6 +1157,51 @@ printf '%s\\n' "$device"
                 self.assertIn("boot entry unreadable", failed.stdout + failed.stderr)
                 self.assertNotIn("execution completed", failed.stdout)
                 self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="nbsp-conflict"):
+                entry = self.root / f"{os_name}-nbsp-conflict.conf"
+                original = b"options root=UUID=abc rw example=x\xc2\xa0console=ttyS0,9600n8\n"
+                entry.write_bytes(original)
+                nbsp_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(nbsp_bad.returncode, 0)
+                self.assertIn("serial console token is not", nbsp_bad.stdout + nbsp_bad.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="nbsp-kept"):
+                entry = self.root / f"{os_name}-nbsp-kept.conf"
+                original = b"options root=UUID=abc rw\xc2\xa0console=ttyS0,115200n8\n"
+                entry.write_bytes(original)
+                nbsp_kept = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(nbsp_kept.returncode, 0, nbsp_kept.stdout + nbsp_kept.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="nul-rejected"):
+                entry = self.root / f"{os_name}-nul-rejected.conf"
+                original = (
+                    b"title Arch Linux\nlinux /Image\ninitrd /initramfs-linux.img\n"
+                    b"options root=UUID=abc rw\0 console=ttyS0,115200n8\n"
+                )
+                entry.write_bytes(original)
+                nulled = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(nulled.returncode, 0)
+                self.assertIn("contains a NUL", nulled.stdout + nulled.stderr)
+                self.assertNotIn("execution completed", nulled.stdout)
+                self.assertEqual(entry.read_bytes(), original)
             with self.subTest(os_name=os_name, case="quoted-two-spaces"):
                 entry = self.root / f"{os_name}-quoted-two-spaces.conf"
                 entry.write_text('options  "root=UUID=abc rw"\n')
