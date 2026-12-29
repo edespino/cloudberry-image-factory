@@ -503,6 +503,8 @@ printf '%s\\n' "$device"
                 self.assertIn("console=ttyS0,115200n8", script)
                 self.assertIn("classify_loader_console", script)
                 self.assertIn("^[[:space:]]*options[[:space:]]", script)
+                self.assertIn('sudo mv -f "${staged}" "${entry}"', script)
+                self.assertNotIn('| sudo tee "${entry}"', script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
                 self.assertIn("serial console was not added", script)
@@ -1002,6 +1004,76 @@ printf '%s\\n' "$device"
                 self.assertEqual(
                     entry.read_bytes(),
                     b"title Arch Linux\roptions console=ttyS0,115200n8 root=UUID=abc rw\n",
+                )
+            with self.subTest(os_name=os_name, case="vtab-not-directive"):
+                entry = self.root / f"{os_name}-vtab-not-directive.conf"
+                original = b"options\vroot=UUID=abc rw console=ttyS0,115200n8\n"
+                entry.write_bytes(original)
+                vtab_key = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(vtab_key.returncode, 0)
+                self.assertIn("expected one options line", vtab_key.stdout + vtab_key.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="blank-options"):
+                entry = self.root / f"{os_name}-blank-options.conf"
+                original = b"options console=ttyS0,115200n8\r\toptions \t\n"
+                entry.write_bytes(original)
+                blank_options = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(blank_options.returncode, 0, blank_options.stdout + blank_options.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="vtab-conflict"):
+                entry = self.root / f"{os_name}-vtab-conflict.conf"
+                original = b"options console=ttyS0,115200n8 rw\vconsole=ttyS0,9600n8\n"
+                entry.write_bytes(original)
+                vtab_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(vtab_bad.returncode, 0)
+                self.assertIn("serial console token is not", vtab_bad.stdout + vtab_bad.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="formfeed-conflict"):
+                entry = self.root / f"{os_name}-formfeed-conflict.conf"
+                original = b"options console=ttyS0,115200n8 rw\fconsole=ttyS0,9600n8\n"
+                entry.write_bytes(original)
+                form_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(form_bad.returncode, 0)
+                self.assertIn("serial console token is not", form_bad.stdout + form_bad.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="formfeed-after-dash"):
+                entry = self.root / f"{os_name}-formfeed-after-dash.conf"
+                entry.write_bytes(b"options rw --\fconsole=ttyS0,115200n8\n")
+                form_dash = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(form_dash.returncode, 0, form_dash.stdout + form_dash.stderr)
+                self.assertEqual(
+                    entry.read_bytes(),
+                    b"options console=ttyS0,115200n8 rw --\fconsole=ttyS0,115200n8\n",
                 )
             with self.subTest(os_name=os_name, case="quoted-two-spaces"):
                 entry = self.root / f"{os_name}-quoted-two-spaces.conf"
