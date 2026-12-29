@@ -502,6 +502,7 @@ printf '%s\\n' "$device"
             with self.subTest(os_name=os_name):
                 self.assertIn("console=ttyS0,115200n8", script)
                 self.assertIn("classify_loader_console", script)
+                self.assertIn("^options[[:space:]]", script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
                 self.assertIn("serial console was not added", script)
@@ -631,6 +632,60 @@ printf '%s\\n' "$device"
                 )
                 self.assertNotEqual(two.returncode, 0)
                 self.assertIn("expected one options line", two.stdout + two.stderr)
+            with self.subTest(os_name=os_name, case="tab-kept"):
+                entry = self.root / f"{os_name}-tab-kept.conf"
+                original = "options root=UUID=abc\tconsole=ttyS0,115200n8 rw\n"
+                entry.write_text(original)
+                kept_tab = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(kept_tab.returncode, 0, kept_tab.stdout + kept_tab.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="tab-bad"):
+                entry = self.root / f"{os_name}-tab-bad.conf"
+                original = "options root=UUID=abc\tconsole=ttyS0,9600n8 rw\n"
+                entry.write_text(original)
+                bad_tab = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(bad_tab.returncode, 0)
+                self.assertIn("serial console token is not", bad_tab.stdout + bad_tab.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="tab-second"):
+                entry = self.root / f"{os_name}-tab-second.conf"
+                original = "options root=UUID=abc rw\noptions\troot=UUID=abc rw\n"
+                entry.write_text(original)
+                second = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(second.returncode, 0)
+                self.assertIn("expected one options line", second.stdout + second.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="tab-added"):
+                entry = self.root / f"{os_name}-tab-added.conf"
+                entry.write_text("options\troot=UUID=abc rw\n")
+                added_tab = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(added_tab.returncode, 0, added_tab.stdout + added_tab.stderr)
+                fields = entry.read_text().split()
+                self.assertEqual(fields[1], token)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
@@ -871,7 +926,12 @@ printf '%s\\n' "$device"
                     '      echo "error: failed to init transaction (unable to lock database)" >&2',
                     "      exit 1",
                     "    fi",
-                    '    echo "error: package \'gcc\' was not found" >&2',
+                    '    if [ "$QUERY_OTHER" = 1 ]; then',
+                    '      echo "error: package database was not found" >&2',
+                    "      exit 1",
+                    "    fi",
+                    "    pkg=$(printf '%s\\n' \"$*\" | awk '{print $NF}')",
+                    '    echo "error: package \'${pkg}\' was not found" >&2',
                     "    exit 1",
                     "    ;;",
                     "esac",
@@ -931,6 +991,21 @@ printf '%s\\n' "$device"
             QUERY_FAIL="1",
         )
         self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(
+            "could not query build package: gcc",
+            (self.root / "guest.log").read_text(),
+        )
+        other = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            QUERY_OTHER="1",
+        )
+        self.assertNotEqual(other.returncode, 0)
         self.assertIn(
             "could not query build package: gcc",
             (self.root / "guest.log").read_text(),

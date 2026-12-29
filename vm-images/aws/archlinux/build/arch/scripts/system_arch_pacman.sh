@@ -6,16 +6,22 @@ set -euo pipefail
 # bad: some console= field is not the serial token.
 # many: the entry does not have exactly one options line.
 classify_loader_console() {
-  options_count=$(sudo grep -c '^options ' "${entry}" || true)
+  options_count=$(sudo grep -c '^options[[:space:]]' "${entry}" || true)
   if [ "${options_count}" -ne 1 ]; then
     echo many
     return
   fi
-  options_line=$(sudo grep '^options ' "${entry}")
+  options_line=$(sudo grep '^options[[:space:]]' "${entry}" | tr '\t' ' ')
   have_console=0
   bad_console=0
   rest=${options_line}
   while [ -n "${rest}" ]; do
+    while [ "${rest# }" != "${rest}" ]; do
+      rest=${rest# }
+    done
+    if [ -z "${rest}" ]; then
+      break
+    fi
     token=${rest%% *}
     case "${token}" in
       console=ttyS0,115200n8)
@@ -73,11 +79,11 @@ case "$(classify_loader_console)" in
   ok)
     ;;
   missing)
-    sudo sed -i 's/^options /options console=ttyS0,115200n8 /' "${entry}"
+    sudo sed -i 's/^options[[:space:]]/options console=ttyS0,115200n8 /' "${entry}"
     ;;
   bad)
     echo "serial console token is not console=ttyS0,115200n8 in ${entry}"
-    sudo grep '^options ' "${entry}" || true
+    sudo grep '^options[[:space:]]' "${entry}" || true
     exit 1
     ;;
   *)
@@ -87,10 +93,10 @@ case "$(classify_loader_console)" in
 esac
 if [ "$(classify_loader_console)" != ok ]; then
   echo "serial console was not added to ${entry}"
-  sudo grep '^options ' "${entry}" || true
+  sudo grep '^options[[:space:]]' "${entry}" || true
   exit 1
 fi
-sudo grep '^options ' "${entry}"
+sudo grep '^options[[:space:]]' "${entry}"
 # The capture wipe clears the machine id. Mask the wizard or the test
 # instance stops at the serial prompt and Session Manager never sees it.
 sudo systemctl mask systemd-firstboot.service

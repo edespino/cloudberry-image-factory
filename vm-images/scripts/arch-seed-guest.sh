@@ -274,8 +274,9 @@ install_arm_ena() {
 
 # gcc, make, and the headers are build tools. A removal failure must
 # not leave them in the captured image. pacman -Q exits 1 both when a
-# package is absent and when the query itself fails. Absence is only
-# the "was not found" message.
+# package is absent and when the query itself fails. Absence is the
+# C-locale line that names this package. A different "was not found"
+# line is a failed query.
 remove_arm_build_packages() {
   local pkg query_err status
   query_err=$(mktemp)
@@ -286,13 +287,13 @@ remove_arm_build_packages() {
   fi
   for pkg in gcc make linux-aarch64-headers; do
     status=0
-    chroot "${root_mnt}" pacman -Q "${pkg}" >/dev/null 2>"${query_err}" || status=$?
+    chroot "${root_mnt}" /usr/bin/env LC_ALL=C pacman -Q "${pkg}" >/dev/null 2>"${query_err}" || status=$?
     if [ "${status}" -eq 0 ]; then
       rm -f "${query_err}"
       log "build package still installed: ${pkg}"
       exit 1
     fi
-    if [ "${status}" -ne 1 ] || ! grep -q 'was not found' "${query_err}"; then
+    if [ "${status}" -ne 1 ] || ! grep -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
       rm -f "${query_err}"
       log "could not query build package: ${pkg}"
       exit 1
