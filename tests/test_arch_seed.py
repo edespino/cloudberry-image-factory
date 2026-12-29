@@ -502,7 +502,7 @@ printf '%s\\n' "$device"
             with self.subTest(os_name=os_name):
                 self.assertIn("console=ttyS0,115200n8", script)
                 self.assertIn("classify_loader_console", script)
-                self.assertIn("^options[[:space:]]", script)
+                self.assertIn("^[[:space:]]*options[[:space:]]", script)
                 self.assertIn("/boot/loader/entries/arch.conf", script)
                 self.assertIn('sudo test -f "${entry}"', script)
                 self.assertIn("serial console was not added", script)
@@ -686,6 +686,33 @@ printf '%s\\n' "$device"
                 self.assertEqual(added_tab.returncode, 0, added_tab.stdout + added_tab.stderr)
                 fields = entry.read_text().split()
                 self.assertEqual(fields[1], token)
+            with self.subTest(os_name=os_name, case="indented-second"):
+                entry = self.root / f"{os_name}-indented-second.conf"
+                original = "options root=UUID=abc console=ttyS0,115200n8 rw\n\toptions root=UUID=abc console=ttyS0,9600n8 rw\n"
+                entry.write_text(original)
+                indented = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(indented.returncode, 0)
+                self.assertIn("expected one options line", indented.stdout + indented.stderr)
+                self.assertEqual(entry.read_text(), original)
+            with self.subTest(os_name=os_name, case="indented-kept"):
+                entry = self.root / f"{os_name}-indented-kept.conf"
+                original = "\toptions root=UUID=abc console=ttyS0,115200n8 rw\n"
+                entry.write_text(original)
+                kept_indent = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(kept_indent.returncode, 0, kept_indent.stdout + kept_indent.stderr)
+                self.assertEqual(entry.read_text(), original)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
@@ -930,6 +957,10 @@ printf '%s\\n' "$device"
                     '      echo "error: package database was not found" >&2',
                     "      exit 1",
                     "    fi",
+                    '    if [ "$QUERY_SUFFIX" = 1 ]; then',
+                    '      echo "error: package \'gcc\' was not found due to a database read failure" >&2',
+                    "      exit 1",
+                    "    fi",
                     "    pkg=$(printf '%s\\n' \"$*\" | awk '{print $NF}')",
                     '    echo "error: package \'${pkg}\' was not found" >&2',
                     "    exit 1",
@@ -1006,6 +1037,21 @@ printf '%s\\n' "$device"
             QUERY_OTHER="1",
         )
         self.assertNotEqual(other.returncode, 0)
+        self.assertIn(
+            "could not query build package: gcc",
+            (self.root / "guest.log").read_text(),
+        )
+        suffix = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            QUERY_SUFFIX="1",
+        )
+        self.assertNotEqual(suffix.returncode, 0)
         self.assertIn(
             "could not query build package: gcc",
             (self.root / "guest.log").read_text(),
