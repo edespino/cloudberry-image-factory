@@ -17,6 +17,8 @@ log() {
 ARCH_RELEASE_FINGERPRINT=3E80CA1A8B89F69CBA57D98A76A5EF9054449A5C
 # Package signing key published on https://archlinuxarm.org/about/downloads
 ALARM_FINGERPRINT=68B3537F39A313B3E574D06777193F152BDBE6A6
+# Kernel release install_arm_ena built ena for. Empty on x86.
+ARM_KVER=""
 
 install_helper_tools() {
   log "installing helper tools"
@@ -199,31 +201,60 @@ install_x86() {
   efi_name=BOOTX64.EFI
 }
 
+# pacman -Q prints 7.4-4. The modules directory is 7.4.0-4-aarch64-ARCH.
+# The headers package owns the build directory, so its parent name is the
+# release. An older tarball kernel can sort first and must not win.
+select_arm_kver() {
+  local modules
+  ARM_KVER=""
+  for modules in "${root_mnt}/usr/lib/modules/"*/build; do
+    [ -d "${modules}" ] || continue
+    if [ -n "${ARM_KVER}" ]; then
+      log "more than one linux-aarch64 build tree"
+      exit 1
+    fi
+    ARM_KVER=$(basename "$(dirname "${modules}")")
+  done
+  if [ -z "${ARM_KVER}" ]; then
+    log "linux-aarch64 headers missing"
+    exit 1
+  fi
+}
+
+# modinfo has to name the kernel that will boot. On ARM that is ARM_KVER.
+# On x86 the image has one linux package. A second tree is the wrong one.
+select_boot_kver() {
+  local modules
+  if [ -n "${ARM_KVER}" ]; then
+    kver="${ARM_KVER}"
+  else
+    kver=""
+    for modules in "${root_mnt}/usr/lib/modules"/*; do
+      [ -d "${modules}" ] || continue
+      if [ -n "${kver}" ]; then
+        log "more than one kernel module tree"
+        exit 1
+      fi
+      kver=$(basename "${modules}")
+    done
+  fi
+  if [ -z "${kver}" ] || [ ! -d "${root_mnt}/usr/lib/modules/${kver}" ]; then
+    log "kernel module tree missing"
+    exit 1
+  fi
+}
+
 # Arch Linux ARM does not set CONFIG_ENA_ETHERNET. A Graviton guest has
 # no network until this out-of-tree driver is installed. uname -r inside
 # the chroot is the helper kernel, so the build names the ALARM kernel
 # and its headers. The two packages are upgraded together so the headers
 # match the kernel the module is built for.
 install_arm_ena() {
-  local kver build src modules
+  local build src
   log "installing linux-aarch64 headers and the pinned ENA driver"
   chroot "${root_mnt}" /bin/bash -c 'pacman -Sy --noconfirm --needed linux-aarch64 linux-aarch64-headers gcc make' >> /tmp/arch-seed.log 2>&1
-  # pacman -Q prints 7.4-4. The modules directory is 7.4.0-4-aarch64-ARCH.
-  # The headers package is the build directory, so use that name.
-  kver=""
-  for modules in "${root_mnt}/usr/lib/modules/"*/build; do
-    [ -d "${modules}" ] || continue
-    if [ -n "${kver}" ]; then
-      log "more than one linux-aarch64 build tree"
-      exit 1
-    fi
-    kver=$(basename "$(dirname "${modules}")")
-  done
-  if [ -z "${kver}" ]; then
-    log "linux-aarch64 headers missing"
-    exit 1
-  fi
-  build="/usr/lib/modules/${kver}/build"
+  select_arm_kver
+  build="/usr/lib/modules/${ARM_KVER}/build"
   curl -fsSL -o /tmp/ena.tar.gz "https://github.com/amzn/amzn-drivers/archive/refs/tags/ena_linux_3.0.0.tar.gz"
   printf '%s  %s\n' "0003036caf093e3c871d0bb07a75c5d2611d5f3ead921efa1a68fedaf740c058" /tmp/ena.tar.gz | sha256sum -c -
   rm -rf "${root_mnt}/usr/src/amzn-drivers-ena_linux_3.0.0"
@@ -232,9 +263,9 @@ install_arm_ena() {
   src="/usr/src/amzn-drivers-ena_linux_3.0.0/kernel/linux/ena"
   # Parent polls stay InProgress while make runs, so a stuck compile
   # does not look idle from the outside. Give up here instead.
-  timeout 1500 chroot "${root_mnt}" /bin/bash -c "cd '${src}' && make BUILD_KERNEL='${kver}' KERNEL_BUILD_DIR='${build}' && make -C '${build}' M='${src}' modules_install" >> /tmp/arch-seed.log 2>&1
+  timeout 1500 chroot "${root_mnt}" /bin/bash -c "cd '${src}' && make BUILD_KERNEL='${ARM_KVER}' KERNEL_BUILD_DIR='${build}' && make -C '${build}' M='${src}' modules_install" >> /tmp/arch-seed.log 2>&1
   rm -rf "${root_mnt}/usr/src/amzn-drivers-ena_linux_3.0.0"
-  if ! chroot "${root_mnt}" modinfo -k "${kver}" ena >/dev/null; then
+  if ! chroot "${root_mnt}" modinfo -k "${ARM_KVER}" ena >/dev/null; then
     log "ena module was not installed"
     exit 1
   fi
@@ -366,9 +397,9 @@ system_info:
 EOF
   mkdir -p "${root_mnt}/etc/mkinitcpio.conf.d"
   # The x86 kernel ships ena as a module. Arch Linux ARM does not.
-  # install_arm_ena places the out-of-tree ko under extra/. mkinitcpio
-  # exits when a named module file is absent, so ena is listed only
-  # when that file exists.
+  # modules_install places the out-of-tree ko under updates/. The scan
+  # also accepts the in-tree path and extra/. mkinitcpio exits when a
+  # named module file is absent, so ena is listed only when one exists.
   ec2_modules="nvme nvme-core"
   for ko in \
     "${root_mnt}/usr/lib/modules/"*/kernel/drivers/net/ethernet/amazon/ena/ena.ko \
@@ -423,12 +454,7 @@ EOF
     rpm2cpio /tmp/amazon-ssm-agent.rpm | cpio -idm
     exit $((PIPESTATUS[0] || PIPESTATUS[1]))
   )
-  kver=""
-  for modules in "${root_mnt}/usr/lib/modules"/*; do
-    [ -d "${modules}" ] || continue
-    kver=$(basename "${modules}")
-    break
-  done
+  select_boot_kver
   [ -x "${root_mnt}/usr/bin/amazon-ssm-agent" ] || [ -f "${root_mnt}/usr/bin/amazon-ssm-agent" ]
   info=$(file "${root_mnt}/usr/bin/amazon-ssm-agent")
   case "${SEED_ARCH}" in
