@@ -109,14 +109,88 @@ prepare_loader_cmdline() {
   cmdline=${line}
 }
 
+# A CR is a line boundary, same as LF. An empty line between CR and LF
+# is the CRLF pair and is not a directive. The first options line is
+# kept with the bytes around it so an edit does not rewrite the rest.
+note_loader_line() {
+  local line term
+  line=$1
+  term=$2
+  if [ -z "${line}" ]; then
+    if [ "${found}" -eq 1 ]; then
+      loader_suffix=${loader_suffix}${term}
+    else
+      acc=${acc}${term}
+    fi
+    return
+  fi
+  if printf '%s\n' "${line}" | grep -q '^[[:space:]]*options[[:space:]]'; then
+    options_count=$((options_count + 1))
+    if [ "${options_count}" -eq 1 ]; then
+      loader_prefix=${acc}
+      loader_line=${line}
+      loader_term=${term}
+      found=1
+      return
+    fi
+  fi
+  if [ "${found}" -eq 1 ]; then
+    loader_suffix=${loader_suffix}${line}${term}
+  else
+    acc=${acc}${line}${term}
+  fi
+}
+
+load_loader_entry() {
+  local text rest char current
+  text=$(sudo cat "${entry}"; printf x)
+  text=${text%x}
+  rest=${text}
+  current=
+  acc=
+  found=0
+  options_count=0
+  loader_prefix=
+  loader_line=
+  loader_term=
+  loader_suffix=
+  while [ -n "${rest}" ]; do
+    char=${rest%"${rest#?}"}
+    rest=${rest#?}
+    if [ "${char}" = $'\r' ] || [ "${char}" = $'\n' ]; then
+      note_loader_line "${current}" "${char}"
+      current=
+      continue
+    fi
+    current=${current}${char}
+  done
+  note_loader_line "${current}" ""
+}
+
+write_loader_line() {
+  local line_file new_line
+  line_file=$(mktemp)
+  printf '%s\n' "${loader_line}" > "${line_file}"
+  if [ "${outer_quote}" = '"' ]; then
+    sudo sed -i 's/^\([[:space:]]*options[[:space:]][[:space:]]*\)"/\1"console=ttyS0,115200n8 /' "${line_file}"
+  elif [ "${outer_quote}" = "'" ]; then
+    sudo sed -i "s/^\\([[:space:]]*options[[:space:]][[:space:]]*\\)'/\\1'console=ttyS0,115200n8 /" "${line_file}"
+  else
+    sudo sed -i 's/^[[:space:]]*options[[:space:]][[:space:]]*/options console=ttyS0,115200n8 /' "${line_file}"
+  fi
+  new_line=$(cat "${line_file}")
+  rm -f "${line_file}"
+  printf '%s%s%s%s' "${loader_prefix}" "${new_line}" "${loader_term}" "${loader_suffix}" | sudo tee "${entry}" >/dev/null
+}
+
 classify_loader_console() {
   # systemd-boot strips leading whitespace and still reads the line.
-  options_count=$(sudo grep -c '^[[:space:]]*options[[:space:]]' "${entry}" || true)
+  load_loader_entry
   if [ "${options_count}" -ne 1 ]; then
     echo many
     return
   fi
-  options_line=$(sudo grep '^[[:space:]]*options[[:space:]]' "${entry}")
+  options_line=${loader_line}
   # A double-quoted value is one field. The kernel does not see a
   # console token that is inside those quotes. Quotes in a parameter
   # name stay in the name. A backslash is a literal character.
@@ -200,13 +274,7 @@ case "$(cat "${console_state}")" in
   ok)
     ;;
   missing)
-    if [ "${outer_quote}" = '"' ]; then
-      sudo sed -i 's/^\([[:space:]]*options[[:space:]][[:space:]]*\)"/\1"console=ttyS0,115200n8 /' "${entry}"
-    elif [ "${outer_quote}" = "'" ]; then
-      sudo sed -i "s/^\\([[:space:]]*options[[:space:]][[:space:]]*\\)'/\\1'console=ttyS0,115200n8 /" "${entry}"
-    else
-      sudo sed -i 's/^[[:space:]]*options[[:space:]][[:space:]]*/options console=ttyS0,115200n8 /' "${entry}"
-    fi
+    write_loader_line
     ;;
   bad)
     rm -f "${console_state}"
@@ -228,7 +296,9 @@ if [ "$(cat "${console_state}")" != ok ]; then
   exit 1
 fi
 rm -f "${console_state}"
-sudo grep '^[[:space:]]*options[[:space:]]' "${entry}"
+# The selected directive may sit after a CR. An LF grep would miss it
+# and set -e would fail a valid entry.
+printf '%s\n' "${loader_line}"
 # The capture wipe clears the machine id. Mask the wizard or the test
 # instance stops at the serial prompt and Session Manager never sees it.
 sudo systemctl mask systemd-firstboot.service
