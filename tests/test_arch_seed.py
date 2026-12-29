@@ -961,6 +961,48 @@ printf '%s\\n' "$device"
                     entry.read_bytes(),
                     b'options "console=ttyS0,115200n8 root=UUID=abc rw"\r\n',
                 )
+            with self.subTest(os_name=os_name, case="cr-two-options"):
+                entry = self.root / f"{os_name}-cr-two-options.conf"
+                original = b"options console=ttyS0,115200n8\roptions console=ttyS0,9600n8\n"
+                entry.write_bytes(original)
+                cr_two = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(cr_two.returncode, 0)
+                self.assertIn("expected one options line", cr_two.stdout + cr_two.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="cr-title"):
+                entry = self.root / f"{os_name}-cr-title.conf"
+                original = b"title Arch Linux\roptions console=ttyS0,115200n8\n"
+                entry.write_bytes(original)
+                cr_title = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(cr_title.returncode, 0, cr_title.stdout + cr_title.stderr)
+                self.assertEqual(entry.read_bytes(), original)
+            with self.subTest(os_name=os_name, case="cr-title-added"):
+                entry = self.root / f"{os_name}-cr-title-added.conf"
+                entry.write_bytes(b"title Arch Linux\roptions root=UUID=abc rw\n")
+                cr_added = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(cr_added.returncode, 0, cr_added.stdout + cr_added.stderr)
+                self.assertEqual(
+                    entry.read_bytes(),
+                    b"title Arch Linux\roptions console=ttyS0,115200n8 root=UUID=abc rw\n",
+                )
             with self.subTest(os_name=os_name, case="quoted-two-spaces"):
                 entry = self.root / f"{os_name}-quoted-two-spaces.conf"
                 entry.write_text('options  "root=UUID=abc rw"\n')
@@ -1489,6 +1531,9 @@ printf '%s\\n' "$device"
                     "    ;;",
                     "  test)",
                     "    exit 0",
+                    "    ;;",
+                    "  cat)",
+                    "    printf '%s\\n' 'options console=ttyS0,115200n8 root=UUID rw'",
                     "    ;;",
                     "  grep)",
                     '    case "$2" in',
