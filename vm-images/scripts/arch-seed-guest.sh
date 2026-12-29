@@ -274,11 +274,11 @@ install_arm_ena() {
 
 # gcc, make, and the headers are build tools. A removal failure must
 # not leave them in the captured image. pacman -Q exits 1 both when a
-# package is absent and when the query itself fails. Absence is the
-# C-locale line that names this package. A different "was not found"
-# line is a failed query.
+# package is absent and when the query itself fails. Absence is exactly
+# these bytes, including the newline: error: package '<name>' was not
+# found. Any other byte is a failed query.
 remove_arm_build_packages() {
-  local pkg query_err status
+  local pkg query_err status expected
   query_err=$(mktemp)
   if ! chroot "${root_mnt}" /bin/bash -c 'pacman -Rns --noconfirm gcc make linux-aarch64-headers' >> "${ARCH_SEED_LOG:-/tmp/arch-seed.log}" 2>&1; then
     rm -f "${query_err}"
@@ -293,14 +293,16 @@ remove_arm_build_packages() {
       log "build package still installed: ${pkg}"
       exit 1
     fi
-    # One line, and that line only. A corrupt-database note beside the
-    # absence line means the query did not prove the package is gone.
-    query_lines=$(wc -l < "${query_err}" | tr -d ' ')
-    if [ "${status}" -ne 1 ] || [ "${query_lines}" -ne 1 ] || ! grep -x -F "error: package '${pkg}' was not found" "${query_err}" >/dev/null; then
-      rm -f "${query_err}"
+    # Byte compare, not a line count. A later diagnostic with no
+    # trailing newline still leaves extra bytes wc would not count.
+    expected=$(mktemp)
+    printf "error: package '%s' was not found\n" "${pkg}" > "${expected}"
+    if [ "${status}" -ne 1 ] || ! cmp -s "${expected}" "${query_err}"; then
+      rm -f "${query_err}" "${expected}"
       log "could not query build package: ${pkg}"
       exit 1
     fi
+    rm -f "${expected}"
   done
   rm -f "${query_err}"
 }

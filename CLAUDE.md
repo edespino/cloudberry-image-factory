@@ -254,8 +254,8 @@ Before committing, verify:
 - Package manager: `pacman`. The base image does not install Docker or the compile toolchain.
 - While the guest runs, `arch-seed.sh` prints `Guest <status> poll <n>` and, every few polls, the tail of the helper's `/tmp/arch-seed.log`. A failed guest prints that log, then `Error: guest command <status>`, before the helper is terminated.
 - `pacman -Qlq` does not list `modules.dep`. depmod writes that file. The arm64 provisioner reads the kernel release from a package-owned path under the module directory and still checks `ena` with `modinfo -k`.
-- `pacman -Q` proves a build package is gone only when stderr is one line, the C-locale text `error: package '<name>' was not found` for that package. Another diagnostic on stderr fails the seed.
-- The serial console is its own options-line field `console=ttyS0,115200n8`. Fields split on spaces or tabs, and a double-quoted value is one field. A leading indent still counts as an options line. Text elsewhere in the loader entry does not satisfy the check.
+- `pacman -Q` proves a build package is gone only when stderr is exactly the C-locale bytes `error: package '<name>' was not found` and the newline that ends that line. Any other byte fails the seed.
+- The serial console is its own options-line field `console=ttyS0,115200n8`. Fields split on spaces or tabs, and a double-quoted value is one field. A backslash is a literal character. A leading indent still counts as an options line. Text elsewhere in the loader entry does not satisfy the check.
 
 ## Common Errors and Solutions
 

@@ -729,6 +729,34 @@ printf '%s\\n' "$device"
                 ).split()
                 self.assertEqual(fields[1], token)
                 self.assertIn('example="text console=ttyS0,115200n8 more"', entry.read_text())
+            with self.subTest(os_name=os_name, case="backslash-added"):
+                entry = self.root / f"{os_name}-backslash-added.conf"
+                entry.write_text("options rw \\console=ttyS0,115200n8\n")
+                backslash = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertEqual(backslash.returncode, 0, backslash.stdout + backslash.stderr)
+                fields = entry.read_text().split()
+                self.assertEqual(fields[1], token)
+                self.assertIn("\\console=ttyS0,115200n8", fields)
+            with self.subTest(os_name=os_name, case="backslash-bad"):
+                entry = self.root / f"{os_name}-backslash-bad.conf"
+                original = "options rw example=x\\ console=ttyS0,9600n8\n"
+                entry.write_text(original)
+                backslash_bad = subprocess.run(
+                    ["/bin/bash", str(script)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=self._env(ARCH_LOADER_ENTRY=str(entry)),
+                )
+                self.assertNotEqual(backslash_bad.returncode, 0)
+                self.assertIn("serial console token is not", backslash_bad.stdout + backslash_bad.stderr)
+                self.assertEqual(entry.read_text(), original)
 
     def test_ssm_timeout_prints_the_serial_console(self) -> None:
         text = (REPOSITORY / "vm-images/scripts/packer-build-and-test.sh").read_text()
@@ -982,6 +1010,10 @@ printf '%s\\n' "$device"
                     '      echo "error: package \'gcc\' was not found" >&2',
                     "      exit 1",
                     "    fi",
+                    '    if [ "$QUERY_TRAIL" = 1 ]; then',
+                    '      printf \'%s\\n%s\' "error: package \'gcc\' was not found" "error: database read failed" >&2',
+                    "      exit 1",
+                    "    fi",
                     "    pkg=$(printf '%s\\n' \"$*\" | awk '{print $NF}')",
                     '    echo "error: package \'${pkg}\' was not found" >&2',
                     "    exit 1",
@@ -1088,6 +1120,21 @@ printf '%s\\n' "$device"
             QUERY_BOTH="1",
         )
         self.assertNotEqual(both.returncode, 0)
+        self.assertIn(
+            "could not query build package: gcc",
+            (self.root / "guest.log").read_text(),
+        )
+        trail = self._guest(
+            "\n".join(
+                [
+                    f'root_mnt="{self.root}"',
+                    "remove_arm_build_packages",
+                ]
+            ),
+            CHROOT_LOG=str(self.root / "chroot.log"),
+            QUERY_TRAIL="1",
+        )
+        self.assertNotEqual(trail.returncode, 0)
         self.assertIn(
             "could not query build package: gcc",
             (self.root / "guest.log").read_text(),

@@ -14,7 +14,8 @@ classify_loader_console() {
   fi
   options_line=$(sudo grep '^[[:space:]]*options[[:space:]]' "${entry}")
   # A double-quoted value is one field. The kernel does not see a
-  # console token that is inside those quotes.
+  # console token that is inside those quotes. A backslash is a
+  # literal character: Linux does not treat it as an escape.
   have_console=0
   bad_console=0
   rest=${options_line}
@@ -28,13 +29,6 @@ classify_loader_console() {
       case "${char}" in
         '"')
           in_quote=0
-          ;;
-        '\')
-          if [ -n "${rest}" ]; then
-            char=${rest%"${rest#?}"}
-            rest=${rest#?}
-            token=${token}${char}
-          fi
           ;;
         *)
           token=${token}${char}
@@ -59,10 +53,6 @@ classify_loader_console() {
     if [ "${char}" = '"' ]; then
       in_quote=1
       continue
-    fi
-    if [ "${char}" = '\' ] && [ -n "${rest}" ]; then
-      char=${rest%"${rest#?}"}
-      rest=${rest#?}
     fi
     token=${token}${char}
   done
