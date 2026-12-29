@@ -187,8 +187,10 @@ case "$OS" in
         ;;
 esac
 
-# Configure Docker daemon with shared memory size
+# Configure Docker daemon with shared memory size.
+# The Arch extra package does not ship /etc/docker. Other images already have it.
 echo "Configuring Docker daemon..."
+sudo mkdir -p /etc/docker
 echo '{"default-shm-size": "1G"}' | sudo tee /etc/docker/daemon.json > /dev/null
 
 # Load kernel modules required by Docker networking (needed on RHEL 10+ where

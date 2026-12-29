@@ -22,8 +22,10 @@ fi
 # Header indicating the script execution
 echo "Executing system_add_dbadmin_ulimits.sh for user '${DB_USERNAME}'..."
 
-# Create the limits configuration file for database admin user
+# Create the limits configuration file for database admin user.
+# Arch pam ships limits.conf and does not create limits.d.
 echo "Creating limits configuration for '${DB_USERNAME}'..."
+sudo mkdir -p /etc/security/limits.d
 cat <<EOF | sudo tee "/etc/security/limits.d/90-db-${DB_USERNAME}-limits.conf" > /dev/null
 # /etc/security/limits.d/90-db-${DB_USERNAME}-limits.conf
 

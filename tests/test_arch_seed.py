@@ -433,6 +433,15 @@ else:
         arch_docker = docker.split("arch|archarm)", 1)[1].split("*)", 1)[0]
         self.assertIn("pacman -S --noconfirm --needed docker\n", arch_docker)
         self.assertNotIn("apt-get", arch_docker)
+        self.assertLess(
+            docker.index("sudo mkdir -p /etc/docker\n"),
+            docker.index("sudo tee /etc/docker/daemon.json"),
+        )
+        ulimits = (REPOSITORY / "vm-images/common/scripts/system_add_dbadmin_ulimits.sh").read_text()
+        self.assertLess(
+            ulimits.index("sudo mkdir -p /etc/security/limits.d\n"),
+            ulimits.index('sudo tee "/etc/security/limits.d/'),
+        )
 
     def _executable(self, name: str, text: str) -> None:
         path = self.bin / name
