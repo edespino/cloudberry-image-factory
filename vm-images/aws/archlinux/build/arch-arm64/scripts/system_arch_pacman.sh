@@ -5,6 +5,56 @@ set -euo pipefail
 # missing: that field is absent and no other console= field is present.
 # bad: some console= field is not the serial token.
 # many: the entry does not have exactly one options line.
+# Linux next_arg: a wrapping quote is not part of the value, and a
+# quote inside the parameter name stays there. A backslash is literal.
+note_loader_arg() {
+  local arg quoted ends_quote param val has_eq
+  arg=$1
+  [ -n "${arg}" ] || return 0
+  quoted=0
+  if [ "${arg%"${arg#?}"}" = '"' ]; then
+    quoted=1
+    arg=${arg#?}
+  fi
+  ends_quote=0
+  if [ -n "${arg}" ] && [ "${arg#"${arg%?}"}" = '"' ]; then
+    ends_quote=1
+  fi
+  case "${arg}" in
+    *=*)
+      param=${arg%%=*}
+      val=${arg#*=}
+      has_eq=1
+      ;;
+    *)
+      param=${arg}
+      val=
+      has_eq=0
+      ;;
+  esac
+  if [ "${has_eq}" -eq 1 ] && [ -n "${val}" ] && [ "${val%"${val#?}"}" = '"' ]; then
+    val=${val#?}
+    if [ "${ends_quote}" -eq 1 ]; then
+      val=${val%\"}
+      ends_quote=0
+    fi
+  fi
+  if [ "${quoted}" -eq 1 ] && [ "${ends_quote}" -eq 1 ]; then
+    if [ "${has_eq}" -eq 1 ]; then
+      val=${val%\"}
+    else
+      param=${param%\"}
+    fi
+  fi
+  if [ "${has_eq}" -eq 1 ] && [ "${param}" = "console" ]; then
+    if [ "${val}" = "ttyS0,115200n8" ]; then
+      have_console=1
+    else
+      bad_console=1
+    fi
+  fi
+}
+
 classify_loader_console() {
   # systemd-boot strips leading whitespace and still reads the line.
   options_count=$(sudo grep -c '^[[:space:]]*options[[:space:]]' "${entry}" || true)
@@ -14,8 +64,8 @@ classify_loader_console() {
   fi
   options_line=$(sudo grep '^[[:space:]]*options[[:space:]]' "${entry}")
   # A double-quoted value is one field. The kernel does not see a
-  # console token that is inside those quotes. A backslash is a
-  # literal character: Linux does not treat it as an escape.
+  # console token that is inside those quotes. Quotes in a parameter
+  # name stay in the name. A backslash is a literal character.
   have_console=0
   bad_console=0
   rest=${options_line}
@@ -25,47 +75,25 @@ classify_loader_console() {
   while [ -n "${rest}" ]; do
     char=${rest%"${rest#?}"}
     rest=${rest#?}
-    if [ "${in_quote}" -eq 1 ]; then
-      case "${char}" in
-        '"')
-          in_quote=0
-          ;;
-        *)
-          token=${token}${char}
-          ;;
-      esac
-      continue
-    fi
     if [ "${char}" = " " ] || [ "${char}" = "${tab}" ]; then
-      case "${token}" in
-        '')
-          ;;
-        console=ttyS0,115200n8)
-          have_console=1
-          ;;
-        console=*)
-          bad_console=1
-          ;;
-      esac
+      if [ "${in_quote}" -eq 1 ]; then
+        token=${token}${char}
+        continue
+      fi
+      note_loader_arg "${token}"
       token=
       continue
     fi
     if [ "${char}" = '"' ]; then
-      in_quote=1
-      continue
+      if [ "${in_quote}" -eq 1 ]; then
+        in_quote=0
+      else
+        in_quote=1
+      fi
     fi
     token=${token}${char}
   done
-  case "${token}" in
-    '')
-      ;;
-    console=ttyS0,115200n8)
-      have_console=1
-      ;;
-    console=*)
-      bad_console=1
-      ;;
-  esac
+  note_loader_arg "${token}"
   if [ "${bad_console}" -eq 1 ]; then
     echo bad
     return
