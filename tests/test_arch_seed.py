@@ -416,7 +416,7 @@ else:
         self.assertEqual(deps.read_text(), arm_deps.read_text())
         self.assertEqual(locale.read_text(), arm_locale.read_text())
         dep_text = deps.read_text()
-        for package in ("jdk21-openjdk", "liburing", "perl-ipc-run"):
+        for package in ("jdk21-openjdk", "liburing", "perl-ipc-run", "inetutils"):
             self.assertIn(package, dep_text)
         self.assertNotIn("libssl-dev", dep_text)
         self.assertNotIn("apt-get", dep_text)
@@ -447,6 +447,10 @@ else:
             kernel.index("/proc/sys/vm/zone_reclaim_mode"),
             kernel.index("sysctl -p /etc/sysctl.d/90-db-sysctl.conf"),
         )
+        motd = (REPOSITORY / "vm-images/common/scripts/system_add_motd_manager.sh").read_text()
+        self.assertLess(motd.index("hostname -I"), motd.index("ip -4 -o addr show scope global"))
+        self.assertLess(motd.index("command -v dpkg"), motd.index("command -v pacman"))
+        self.assertIn("pacman -Qq", motd)
 
     def _executable(self, name: str, text: str) -> None:
         path = self.bin / name
