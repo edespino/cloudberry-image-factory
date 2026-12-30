@@ -69,7 +69,11 @@ LOAD="$(cut -d' ' -f1-3 </proc/loadavg)"
 MEM="$(free -h | awk '/Mem:/ {print $3 "/" $2 " used"}')"
 DISK="$(df -h --output=used,size,pcent,target -x tmpfs -x devtmpfs | \
   awk 'NR>1 && $4=="/" {printf "%s/%s (%s)", $1, $2, $3}')"
-IPV4="$(hostname -I 2>/dev/null | awk '{print $1}')"
+IPV4="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+if [[ -z "${IPV4}" ]]; then
+  # inetutils hostname has no -I. Read the address from the interface.
+  IPV4="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4; exit}' | cut -d/ -f1 || true)"
+fi
 SESTATE="$(getenforce 2>/dev/null || echo N/A)"
 
 # OS-aware package counting
@@ -79,6 +83,9 @@ if command -v rpm >/dev/null 2>&1; then
 elif command -v dpkg >/dev/null 2>&1; then
     PKGCOUNT="$(dpkg -l | grep -c '^ii')"
     PKGTYPE="DEBs"
+elif command -v pacman >/dev/null 2>&1; then
+    PKGCOUNT="$(pacman -Qq | wc -l | tr -d ' ')"
+    PKGTYPE="Pkgs"
 else
     PKGCOUNT="N/A"
     PKGTYPE="Pkgs"

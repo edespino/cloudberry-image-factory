@@ -6,7 +6,8 @@
 # (the perl package provides perl-test-simple). uuid headers ship in
 # util-linux-libs, which the base util-linux package already depends on.
 # jdk21-openjdk is in this transaction so maven's java-environment dependency
-# cannot select a different JDK.
+# cannot select a different JDK. inetutils provides /usr/bin/hostname.
+# Arch base does not.
 
 set -euo pipefail
 
@@ -30,6 +31,7 @@ sudo pacman -S --noconfirm --needed \
     gnupg \
     htop \
     icu \
+    inetutils \
     jdk21-openjdk \
     krb5 \
     libevent \

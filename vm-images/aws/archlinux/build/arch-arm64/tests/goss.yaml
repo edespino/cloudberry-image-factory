@@ -34,6 +34,7 @@ package:
   maven: {installed: true}
   jdk21-openjdk: {installed: true}
   icu: {installed: true}
+  inetutils: {installed: true}
   liburing: {installed: true}
   lsof: {installed: true}
   meson: {installed: true}
@@ -136,6 +137,12 @@ command:
     exit-status: 0
     timeout: 5000
   "command -v growpart":
+    exit-status: 0
+    timeout: 5000
+  "hostname":
+    exit-status: 0
+    timeout: 5000
+  "hostname -s":
     exit-status: 0
     timeout: 5000
   "passwd -S root":
