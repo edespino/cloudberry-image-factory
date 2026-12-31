@@ -138,7 +138,12 @@ build {
     script = "../../../../common/scripts/system_add_golang.sh"
   }
 
-  # Rust 1.101.0: rustc, cargo, rustfmt, and clippy.
+  # Latest Node.js 26. A new major is a separate change.
+  provisioner "shell" {
+    script = "../../../../common/scripts/system_add_nodejs.sh"
+  }
+
+  # Rust 1.101.0 through rustup. Components: rustc, cargo, rustfmt, clippy.
   provisioner "shell" {
     script = "../../../../common/scripts/system_add_rust.sh"
   }

@@ -358,6 +358,7 @@ else:
             "../../../../common/scripts/system_config_java21_home.sh",
             "../../../../common/scripts/system_add_maven.sh",
             "../../../../common/scripts/system_add_golang.sh",
+            "../../../../common/scripts/system_add_nodejs.sh",
             "../../../../common/scripts/system_add_rust.sh",
             "../../../../common/scripts/system_add_cbdb_xerces_c_build_dependency.sh",
             "../../../../common/scripts/system_adduser_dbadmin.sh",
@@ -406,6 +407,7 @@ else:
                 self.assertNotIn("common/scripts/system_config_java_home.sh", template)
                 goss = (root / os_name / "tests/goss.yaml").read_text()
                 self.assertIn("common-docker.yaml", goss)
+                self.assertIn("common-node.yaml", goss)
                 self.assertIn("jdk21-openjdk:", goss)
                 self.assertIn("Apache Maven 3.10.3", goss)
                 self.assertNotIn("docker-ce:", goss)

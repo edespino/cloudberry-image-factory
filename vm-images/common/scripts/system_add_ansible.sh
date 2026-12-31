@@ -1,8 +1,9 @@
 #!/bin/bash
 
 # Install ansible-core (Rocky AppStream / Ubuntu universe) plus the
-# community.sops collection installed system-wide so all users can use it.
-# Sources: Rocky AppStream repo; Ubuntu universe; https://galaxy.ansible.com/community/sops
+# community.sops 2.5.2 collection, unpacked from the GitHub tag into the
+# system collection path so all users can use it.
+# Sources: Rocky AppStream repo; Ubuntu universe; the community.sops GitHub tag.
 
 set -euo pipefail
 
@@ -25,9 +26,8 @@ case "$OS" in
     ubuntu|debian)
         # ansible-core ships in the Ubuntu universe / Debian main archive.
         # --no-install-recommends: ansible-core Recommends the full 'ansible'
-        # community bundle, which pre-installs community.sops under
-        # /usr/lib/python3/dist-packages/ansible_collections and makes the
-        # ansible-galaxy install below a silent no-op ("Nothing to do").
+        # package, which ships its own community.sops. This script unpacks a
+        # pinned tag instead, so that package stays off the image.
         export DEBIAN_FRONTEND=noninteractive
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends ansible-core
@@ -38,18 +38,27 @@ case "$OS" in
         ;;
 esac
 
-# Install community.sops collection system-wide (default collection search path).
-# The upstream requirements.yml lives in a repo cloned at runtime, which does not
-# exist during the bake, so install the collection directly.
-sudo /usr/bin/ansible-galaxy collection install community.sops \
-  -p /usr/share/ansible/collections
+# community.sops from the GitHub tag. ansible-galaxy asks galaxy.ansible.com
+# for API versions before any install, including a git URL, and that call
+# fails the bake when Galaxy returns 503. This collection has no dependencies.
+# Unpack the tag into the system collection path.
+SOPS_VERSION="2.5.2"
+SOPS_SHA256="c658a9327e5d41fc9b4e2ef706ff4ac136515f19798b66e8f005358ad20fd4e1"
+SOPS_URL="https://github.com/ansible-collections/community.sops/archive/refs/tags/${SOPS_VERSION}.tar.gz"
+tmp="$(mktemp -d)"
+tarball="${tmp}/community-sops-${SOPS_VERSION}.tar.gz"
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "${tarball}" "${SOPS_URL}"
+echo "${SOPS_SHA256}  ${tarball}" | sha256sum -c -
+tar -xzf "${tarball}" -C "${tmp}"
+sudo mkdir -p /usr/share/ansible/collections/ansible_collections/community
+sudo rm -rf /usr/share/ansible/collections/ansible_collections/community/sops
+sudo mv "${tmp}/community.sops-${SOPS_VERSION}" \
+  /usr/share/ansible/collections/ansible_collections/community/sops
+rm -rf "${tmp}"
 
-# Verify — fail the build if the collection did not land at the system-wide
-# path (ansible-galaxy exits 0 when it skips an already-satisfied collection,
-# which goss then catches only after the AMI is baked)
+# Fail the build if the collection did not land at the system-wide path.
 /usr/bin/ansible --version
+test -f /usr/share/ansible/collections/ansible_collections/community/sops/galaxy.yml
 test -d /usr/share/ansible/collections/ansible_collections/community/sops
-/usr/bin/ansible-galaxy collection list community.sops 2>/dev/null | grep -i community.sops || \
-  echo "Warning: community.sops not listed (check collection path)"
 
 echo "system_add_ansible.sh execution completed."
