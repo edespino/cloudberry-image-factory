@@ -15,8 +15,14 @@ case "$(uname -m)" in
   *)             echo "ERROR: Unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
 
-# Determine latest version via HashiCorp checkpoint API
-VERSION=$(curl -fsSL "https://checkpoint-api.hashicorp.com/v1/check/terraform" | grep -o '"current_version":"[^"]*"' | cut -d'"' -f4)
+# Latest stable version. The checkpoint API is the first source. When it
+# returns an error, the releases index is the same list the zip is downloaded
+# from. Prerelease names are ignored.
+VERSION="$(curl -fsSL --retry 2 --retry-all-errors --retry-delay 2 "https://checkpoint-api.hashicorp.com/v1/check/terraform" | grep -o '"current_version":"[^"]*"' | cut -d'"' -f4 || true)"
+if [[ -z "${VERSION}" ]]; then
+  echo "Checkpoint API failed. Reading the HashiCorp releases index."
+  VERSION="$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 "https://releases.hashicorp.com/terraform/index.json" | grep -oE '"[0-9]+\.[0-9]+\.[0-9]+"' | tr -d '"' | sort -V | tail -1 || true)"
+fi
 if [[ -z "${VERSION}" ]]; then
   echo "ERROR: Failed to determine latest Terraform version"
   exit 1

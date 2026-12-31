@@ -441,10 +441,10 @@ command:
     stdout: ["uv"]
     timeout: 5000
 
-  # Node.js functionality check (must be 22.x)
+  # Node.js functionality check (must be 26.x)
   "/usr/local/bin/node --version":
     exit-status: 0
-    stdout: ["v22."]
+    stdout: ["v26."]
     timeout: 5000
 
   # npm functionality check (npm's shebang invokes `node` by name, so

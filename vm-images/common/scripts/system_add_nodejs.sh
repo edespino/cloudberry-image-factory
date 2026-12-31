@@ -1,9 +1,10 @@
 #!/bin/bash
 
-# Install Node.js 22 LTS system-wide from the official nodejs.org binary tarball
-# Source: https://nodejs.org/dist/
+# Install the latest Node.js 26 release system-wide from the official
+# nodejs.org binary tarball. Source: https://nodejs.org/dist/
 # Verifies the tarball against the published SHASUMS256.txt.
-# Needed by omnigent's claude/codex/pi harnesses (require Node 22.10+).
+# Review images and the images that already call this script share this
+# line. A new major is a separate change.
 
 set -euo pipefail
 
@@ -16,14 +17,25 @@ case "$(uname -m)" in
   *)             echo "ERROR: Unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
 
-# Determine the latest Node 22.x release from the dist index
+# Newest Node 26 release from the dist index. The index lists newest first.
 VERSION=$(curl -fsSL https://nodejs.org/dist/index.json | \
-  grep -o '"version":"v22\.[0-9.]*"' | head -1 | cut -d'"' -f4)
+  grep -o '"version":"v26\.[0-9.]*"' | head -1 | cut -d'"' -f4)
 if [[ -z "${VERSION}" ]]; then
-  echo "ERROR: Failed to determine latest Node 22.x version"
+  echo "ERROR: Failed to determine latest Node 26.x version"
+  exit 1
+fi
+if [[ ! "${VERSION}" =~ ^v26\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ERROR: Refusing Node version ${VERSION}"
   exit 1
 fi
 echo "Installing Node.js ${VERSION} (linux/${ARCH})"
+
+# Node 26 links libatomic.so.1, which EL and Arch base images do not ship.
+if command -v dnf >/dev/null 2>&1; then
+  sudo dnf install -y libatomic
+elif command -v pacman >/dev/null 2>&1; then
+  sudo pacman -S --noconfirm --needed libatomic
+fi
 
 # Download tarball + checksums
 TARBALL="node-${VERSION}-linux-${ARCH}.tar.xz"
@@ -47,7 +59,9 @@ echo "Checksum verified: ${COMPUTED}"
 # Extract into /usr/local (strip the top-level node-vX-linux-ARCH/ directory),
 # placing node/npm/npx in /usr/local/bin and modules in /usr/local/lib/node_modules
 tar xJf "${TMP_DIR}/${TARBALL}" -C "${TMP_DIR}"
-sudo cp -a "${TMP_DIR}/node-${VERSION}-linux-${ARCH}/." /usr/local/
+# Arch ships /usr/local/share/man as a symlink, which cp cannot copy onto.
+sudo tar -C "${TMP_DIR}/node-${VERSION}-linux-${ARCH}" -cf - . | \
+  sudo tar -C /usr/local -xf - --keep-directory-symlink
 rm -rf "${TMP_DIR}"
 
 # Verify

@@ -7,8 +7,9 @@
 #   system_add_omnigent.sh [username]
 #   DB_USERNAME=gpadmin system_add_omnigent.sh
 #
-# Requires uv (system_add_uv.sh) and Node 22+ (system_add_nodejs.sh) for the
-# claude/codex/pi harnesses. Installs to: ~/.local/bin/omnigent (per-user).
+# Requires uv (system_add_uv.sh) and Node 22 or newer for the
+# claude/codex/pi harnesses. The image installs the Node 26 line
+# (system_add_nodejs.sh). Installs to: ~/.local/bin/omnigent (per-user).
 
 set -euo pipefail
 

@@ -164,7 +164,7 @@ class RepositoryPolicyTests(unittest.TestCase):
                         f"{surface}:{line_number}: {line!r}"
                     )
 
-    def test_rocky10_has_no_nodejs(self) -> None:
+    def test_debian_and_rocky10_install_node26_without_agent_tooling(self) -> None:
         targets = ("rocky10", "rocky10-arm64", "debian13", "debian13-arm64")
         for target in targets:
             pkr = (
@@ -174,7 +174,6 @@ class RepositoryPolicyTests(unittest.TestCase):
                 / "main.pkr.hcl"
             ).read_text()
             for consumer in (
-                "system_add_nodejs.sh",
                 "system_add_pi.sh",
                 "system_add_ai_toolchain.sh",
                 "system_add_omnigent.sh",
@@ -189,6 +188,8 @@ class RepositoryPolicyTests(unittest.TestCase):
                 / "tests/goss.yaml"
             ).read_text()
             with self.subTest(target=target):
+                self.assertIn("system_add_nodejs.sh", pkr)
+                self.assertIn("common-node.yaml", goss)
                 self.assertNotIn("nodejs:", goss)
                 self.assertNotIn("node --version", goss)
                 # The shared Java home script requires Java 8, which these
@@ -205,6 +206,14 @@ class RepositoryPolicyTests(unittest.TestCase):
                     self.assertIn("expect_disconnect", pkr)
                 else:
                     self.assertNotIn("system_add_rocky10_docker_kernel.sh", pkr)
+        rocky9 = (
+            REPOSITORY / "vm-images/aws/cloudberry/build/rocky9/main.pkr.hcl"
+        ).read_text()
+        rocky9_goss = (
+            REPOSITORY / "vm-images/aws/cloudberry/build/rocky9/tests/goss.yaml"
+        ).read_text()
+        self.assertIn("system_add_nodejs.sh", rocky9)
+        self.assertIn("common-node.yaml", rocky9_goss)
 
     def test_debian_docker_install_skips_the_removed_trixie_package(self) -> None:
         script = (
@@ -1016,6 +1025,26 @@ class RepositoryPolicyTests(unittest.TestCase):
         goss = (REPOSITORY / "vm-images/common/tests/common-rust.yaml").read_text()
         self.assertIn('stdout: ["rustfmt 1.12.0"]', goss)
         self.assertNotIn("rustfmt 1.101.0", goss)
+        self.assertIn("/opt/cargo/bin/rustup", goss)
+        self.assertIn("4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25", goss)
+        self.assertNotIn("/opt/rust/bin", goss)
+        script = (REPOSITORY / "vm-images/common/scripts/system_add_rust.sh").read_text()
+        self.assertIn('RUST_VERSION="1.101.0"', script)
+        self.assertIn("--no-modify-path", script)
+        self.assertIn("--profile minimal", script)
+        self.assertIn("--component rustfmt,clippy", script)
+        self.assertIn('init="${tmp}/rustup-init"', script)
+        self.assertIn('export PATH="/opt/cargo/bin:$PATH"', script)
+        self.assertNotIn("--prefix=/opt/rust", script)
+        self.assertNotIn("--default-toolchain stable", script)
+        node = (REPOSITORY / "vm-images/common/scripts/system_add_nodejs.sh").read_text()
+        self.assertIn('"version":"v26\\.', node)
+        self.assertNotIn("v22.", node)
+        self.assertIn("sudo dnf install -y libatomic", node)
+        self.assertIn("sudo pacman -S --noconfirm --needed libatomic", node)
+        self.assertIn("--keep-directory-symlink", node)
+        for goss_path in REPOSITORY.glob("vm-images/**/tests/goss.yaml"):
+            self.assertNotIn('["v22."]', goss_path.read_text(), goss_path)
 
     def test_metadata_helper_documents_not_publicly_shared_policy(self) -> None:
         helper = (

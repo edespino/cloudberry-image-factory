@@ -10,6 +10,7 @@ gossfile:
   ../../common/tests/common-docker.yaml: {}
   ../../common/tests/common-motd.yaml: {}
   ../../common/tests/common-rust.yaml: {}
+  ../../common/tests/common-node.yaml: {}
 
 # System packages verification
 package:
@@ -554,10 +555,10 @@ command:
     stdout: ["uv"]
     timeout: 5000
 
-  # Node.js functionality check (must be 22.x for omnigent harnesses)
+  # Node.js functionality check (must be 26.x)
   "/usr/local/bin/node --version":
     exit-status: 0
-    stdout: ["v22."]
+    stdout: ["v26."]
     timeout: 5000
 
   # npm functionality check (npm's shebang invokes `node` by name, so

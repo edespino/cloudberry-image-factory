@@ -2,7 +2,8 @@
 
 # Install PI (pi-coding-agent) for a specified user via npm
 # Source: https://www.npmjs.com/package/@earendil-works/pi-coding-agent
-# Requires Node 22.19+ (system_add_nodejs.sh).
+# Requires Node 22.19 or newer. The image installs the Node 26 line
+# (system_add_nodejs.sh).
 #
 # Usage:
 #   system_add_pi.sh [username]

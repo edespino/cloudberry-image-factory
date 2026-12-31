@@ -1,0 +1,13 @@
+---
+# Latest Node.js 26 from system_add_nodejs.sh.
+# The patch floats at bake time. Goss checks the major only.
+# npm's shebang invokes node by name, so /usr/local/bin must be on PATH.
+
+command:
+  "/usr/local/bin/node --version":
+    exit-status: 0
+    stdout: ["v26."]
+    timeout: 10000
+  "PATH=/usr/local/bin:$PATH /usr/local/bin/npm --version":
+    exit-status: 0
+    timeout: 10000
